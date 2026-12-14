@@ -1,0 +1,38 @@
+// Template only. Add this signing configuration to android/app/build.gradle for a
+// command-line release build. Keep keystore.properties and the .jks outside version control.
+
+// android/keystore.properties (never commit):
+// storeFile=C:\\secure\\cems-upload.jks
+// storePassword=********
+// keyAlias=cems-upload
+// keyPassword=********
+
+// At the top of android/app/build.gradle:
+// def keystorePropertiesFile = rootProject.file("keystore.properties")
+// def keystoreProperties = new Properties()
+// if (keystorePropertiesFile.exists()) {
+//     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+// }
+
+// Inside android { ... }:
+// signingConfigs {
+//     release {
+//         if (keystorePropertiesFile.exists()) {
+//             storeFile file(keystoreProperties['storeFile'])
+//             storePassword keystoreProperties['storePassword']
+//             keyAlias keystoreProperties['keyAlias']
+//             keyPassword keystoreProperties['keyPassword']
+//         }
+//     }
+// }
+// buildTypes {
+//     release {
+//         signingConfig signingConfigs.release
+//         minifyEnabled true
+//         proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+//     }
+// }
+
+// Create an upload key once:
+// keytool -genkeypair -v -keystore cems-upload.jks -alias cems-upload ^
+//   -keyalg RSA -keysize 2048 -validity 10000
