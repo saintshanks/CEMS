@@ -5,7 +5,7 @@
   "type": "module",
   "description": "CEMS — Contract Expiry Monitoring System",
   "author": "CEMS",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/saintshanks/CEMS.git"
@@ -79,6 +79,10 @@
       {
         "from": "build/icon.png",
         "to": "icon.png"
+      },
+      {
+        "from": "LICENSE",
+        "to": "LICENSE"
       }
     ],
     "asar": true,

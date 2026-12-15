@@ -12,11 +12,18 @@
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.8-0A2A3C?style=flat-square&logo=typescript" />
   <img alt="Electron 45" src="https://img.shields.io/badge/Electron-45-0A2A3C?style=flat-square&logo=electron" />
   <img alt="Offline first" src="https://img.shields.io/badge/offline-first-C5A059?style=flat-square" />
+  <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-C5A059?style=flat-square" />
 </p>
 
 ![CEMS contract dashboard](docs/screenshots/cems-desktop-dashboard.png)
 
 > Screenshots use the bundled demo dataset. Replace it with your own contract register through the Excel import flow.
+
+## Download
+
+The latest Windows installer and portable build are available on the
+[Releases page](https://github.com/saintshanks/CEMS/releases/latest). The installer is unsigned;
+Windows SmartScreen may show an unknown-publisher warning on another laptop.
 
 ## Why CEMS exists
 
@@ -201,9 +208,9 @@ scripts/             Icon and store-asset generation helpers
 
 ## License
 
-The project is marked `UNLICENSED` in `package.json`. This repository is public for viewing and
-evaluation; no permission is granted to redistribute or reuse the source unless agreed in writing
-with the owner.
+CEMS is released under the [MIT License](LICENSE). You may use, modify, and distribute the source
+under the terms of that license. The bundled Geist and Geist Mono fonts remain under the SIL Open
+Font License; see `public/third-party-notices.txt`.
 
 ## Questions and feedback
 
