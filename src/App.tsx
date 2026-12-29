@@ -1,20 +1,21 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  LayoutDashboard, FileSpreadsheet, Calendar as CalendarIcon, 
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
+import {
+  LayoutDashboard, FileSpreadsheet, Calendar as CalendarIcon,
   FileText, Clock, Files, Mail, Table2,
-  Settings, Search, Bell, ChevronLeft, ChevronRight, BellRing, X, FolderOpen, Menu
+  Settings, Search, Bell, ChevronLeft, ChevronRight, BellRing, X, FolderOpen, Menu,
+  AlertTriangle, ShieldCheck
 } from 'lucide-react';
 
 // Core imports
-import { 
-  Contract, Vendor, AuditTrailEntry, SystemLogEntry, EmailNotificationLog, EmailConfig 
+import {
+  Contract, Vendor, AuditTrailEntry, SystemLogEntry, EmailConfig
 } from './types';
-import { 
-  INITIAL_CONTRACTS, INITIAL_VENDORS, INITIAL_AUDIT_TRAIL, 
-  INITIAL_SYSTEM_LOGS, INITIAL_EMAIL_LOGS 
+import {
+  INITIAL_CONTRACTS, INITIAL_VENDORS, INITIAL_AUDIT_TRAIL,
+  INITIAL_SYSTEM_LOGS
 } from './data/mockData';
-import { calculateDaysRemaining, getTodayDateStr } from './utils/dateUtils';
+import { calculateDaysRemaining } from './utils/dateUtils';
 import {
   ComputerNotificationPermission,
   evaluateAndDispatchComputerNotifications,
@@ -31,6 +32,30 @@ import {
   shouldShowLaunchNotification,
   showLaunchNotification,
 } from './utils/appNotifications';
+import {
+  getDesktopBridge,
+  getDesktopVersion,
+  getLockStatusSafe,
+  getStorageInfoSafe,
+  isDesktopBridgeMissing,
+  isDesktopRuntime,
+  type ExportResult,
+  type LockStatus,
+  type OpenGuideResult,
+  type OperationResult,
+  type PinResult,
+  type StorageInfo,
+} from './utils/desktopBridge';
+import {
+  DEFAULT_EMAIL_CONFIG,
+  DEFAULT_THRESHOLDS,
+  deleteLegacyNotificationDb,
+  loadAppData,
+  saveAppDataValue,
+  scrubLegacySecretsOnDesktop,
+} from './utils/secureStorage';
+import { buildReminderDraft, copyToClipboard } from './utils/reminder';
+import { buildExportFileName, buildExportPayload, downloadJsonInBrowser } from './utils/dataExport';
 
 // Component imports
 import DashboardView from './components/DashboardView';
@@ -50,21 +75,19 @@ import DesktopSplash from './components/DesktopSplash';
 import DesktopTitleBar from './components/DesktopTitleBar';
 import DesktopFileExplorer from './components/DesktopFileExplorer';
 import NotificationAccessPrompt from './components/NotificationAccessPrompt';
+import AppLockScreen from './components/AppLockScreen';
 
-type PageID = 
-  | 'Dashboard' 
+type PageID =
+  | 'Dashboard'
   | 'Import'
-  | 'Contracts' 
-  | 'ExpiryCenter' 
-  | 'Calendar' 
-  | 'Notifications' 
-  | 'Reports' 
+  | 'Contracts'
+  | 'ExpiryCenter'
+  | 'Calendar'
+  | 'Notifications'
+  | 'Reports'
   | 'ExcelTemplate'
   | 'Settings'
   | 'ContractDetails';
-
-const CONTRACTS_STORAGE_KEY = 'cems_contracts_registry_v1';
-const THRESHOLDS_STORAGE_KEY = 'cems_reminder_thresholds_v1';
 
 const START_TABS: PageID[] = [
   'Dashboard',
@@ -85,55 +108,105 @@ function resolveInitialTab(): PageID {
   return 'Dashboard';
 }
 
-const IS_DESKTOP_RUNTIME = typeof window !== 'undefined' && Boolean(window.cems?.isDesktop);
+const IS_DESKTOP_RUNTIME = isDesktopRuntime();
+const IS_DESKTOP_BRIDGE_MISSING = isDesktopBridgeMissing();
 const IS_NATIVE_MOBILE_RUNTIME =
   typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
 const IS_INSTALLED_RUNTIME = IS_DESKTOP_RUNTIME || IS_NATIVE_MOBILE_RUNTIME;
 
+/** Branded loading screen shown while the encrypted vault is opened/decrypted. */
+function BootLoadingScreen({ version }: { version?: string }) {
+  const prefersReducedMotion = useReducedMotion();
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#061b26] px-6 text-white select-none">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_45%_at_50%_0%,rgba(197,160,89,0.14),transparent_70%)]"
+      />
+      <div className="relative w-full max-w-xs text-center">
+        <motion.div
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: 'easeOut' }}
+          className="flex flex-col items-center"
+        >
+          <div className="relative flex h-16 w-16 items-center justify-center rounded-xl bg-[#c5a059] text-2xl font-semibold tracking-tight text-[#0a2a3c] shadow-lg">
+            C
+            <div className="absolute -bottom-1.5 -right-1.5 flex h-6 w-6 items-center justify-center rounded-full border border-white/15 bg-[#061b26]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#c5a059]" aria-hidden="true" />
+            </div>
+          </div>
+          <h1 className="mt-6 text-[17.5px] font-medium leading-tight tracking-[-0.01em] text-white">CEMS</h1>
+          <p className="mt-1.5 text-[13.5px] text-white/40">Contract Expiry Monitoring System</p>
+        </motion.div>
+
+        <div className="mt-10 space-y-3" role="status" aria-live="polite">
+          <div className="h-[2px] w-full overflow-hidden rounded-full bg-white/[0.08]">
+            {prefersReducedMotion ? (
+              <motion.div
+                className="h-full w-full rounded-full bg-[#c5a059]/70"
+                animate={{ opacity: [0.35, 0.9, 0.35] }}
+                transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+              />
+            ) : (
+              <motion.div
+                className="h-full w-1/3 rounded-full bg-[#c5a059]"
+                animate={{ x: ['-120%', '320%'] }}
+                transition={{ duration: 1.25, repeat: Infinity, ease: 'easeInOut' }}
+              />
+            )}
+          </div>
+          <div className="flex items-center justify-between text-[12.5px] text-white/35">
+            <span>Opening encrypted workspace…</span>
+            {version && <span className="tabular text-white/25">v{version}</span>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
-  // Global States (persisted in localStorage so imported contracts survive reloads & sync with SW)
+  // ---------------------------------------------------------------------------
+  // Bootstrap / storage / lock state
+  // ---------------------------------------------------------------------------
+  const [isBootstrapping, setIsBootstrapping] = useState(true);
+  const [storageReady, setStorageReady] = useState(false);
+  const [persistenceBlocked, setPersistenceBlocked] = useState(false);
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+  const [lockStatus, setLockStatus] = useState<LockStatus | null>(null);
+  const lockedRef = useRef(false);
+  const lastActivityRef = useRef<number>(Date.now());
+
+  // Global States (desktop: encrypted vault via window.cems.vault; web/mobile: localStorage)
   const [activeTab, setActiveTab] = useState<PageID>(resolveInitialTab);
-  const [contracts, setContracts] = useState<Contract[]>(() => {
-    try {
-      const saved = localStorage.getItem(CONTRACTS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return INITIAL_CONTRACTS;
-  });
+  const [contracts, setContracts] = useState<Contract[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>(INITIAL_VENDORS);
   const [auditTrail, setAuditTrail] = useState<AuditTrailEntry[]>(INITIAL_AUDIT_TRAIL);
   const [systemLogs, setSystemLogs] = useState<SystemLogEntry[]>(INITIAL_SYSTEM_LOGS);
-  const [emailLogs, setEmailLogs] = useState<EmailNotificationLog[]>(INITIAL_EMAIL_LOGS);
+  const [activeThresholds, setActiveThresholds] = useState<number[]>([...DEFAULT_THRESHOLDS]);
+  const [emailConfig, setEmailConfig] = useState<EmailConfig>({ ...DEFAULT_EMAIL_CONFIG });
 
-  const [activeThresholds, setActiveThresholds] = useState<number[]>(() => {
-    try {
-      const saved = localStorage.getItem(THRESHOLDS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return [30, 15, 7, 3, 1];
-  });
-
-  // Computer / Background Notification States
+  // Computer / desktop notification states
   const [notificationPermission, setNotificationPermission] = useState<ComputerNotificationPermission>(() =>
-    getComputerNotificationPermission()
+    IS_DESKTOP_RUNTIME || IS_DESKTOP_BRIDGE_MISSING ? 'default' : getComputerNotificationPermission()
   );
   const [swActive, setSwActive] = useState<boolean>(false);
   const [dismissedNotifPrompt, setDismissedNotifPrompt] = useState<boolean>(false);
 
-  // Desktop Shell States
+  // Desktop shell states
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
+    if (IS_DESKTOP_BRIDGE_MISSING) return false;
     return IS_INSTALLED_RUNTIME || localStorage.getItem('cems_desktop_installed') === 'true';
   });
   const [showSplash, setShowSplash] = useState<boolean>(() => {
+    if (IS_DESKTOP_BRIDGE_MISSING) return false;
     return !IS_INSTALLED_RUNTIME && localStorage.getItem('cems_desktop_installed') === 'true';
   });
   const [showNotificationPrompt, setShowNotificationPrompt] = useState<boolean>(() => {
+    if (IS_DESKTOP_BRIDGE_MISSING) return false;
     if (!IS_INSTALLED_RUNTIME && localStorage.getItem('cems_desktop_installed') !== 'true') return false;
     return localStorage.getItem(NOTIFICATION_ONBOARDED_KEY) !== 'true';
   });
@@ -141,52 +214,18 @@ export default function App() {
   const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
   const [desktopToasts, setDesktopToasts] = useState<Array<{ id: string; title: string; message: string; type: 'info' | 'success' | 'warn' | 'error' }>>([]);
 
-  const [emailConfig, setEmailConfig] = useState<EmailConfig>(() => {
-    const cached = localStorage.getItem('cems_email_config');
-    if (cached) {
-      try {
-        return JSON.parse(cached);
-      } catch {}
-    }
-    return {
-      senderEmail: 'notifications@cems.example',
-      recipientEmail: 'contracts@cems.example',
-      smtpHost: 'mail.cems.example',
-      smtpPort: '587',
-      encryption: 'TLS',
-      appName: 'CEMS',
-      smtpPassword: ''
-    };
-  });
-
-  useEffect(() => {
-    localStorage.setItem('cems_email_config', JSON.stringify(emailConfig));
-  }, [emailConfig]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(CONTRACTS_STORAGE_KEY, JSON.stringify(contracts));
-    } catch {}
-  }, [contracts]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(THRESHOLDS_STORAGE_KEY, JSON.stringify(activeThresholds));
-    } catch {}
-  }, [activeThresholds]);
-
   const [selectedContractId, setSelectedContractId] = useState<string | null>(null);
-  
+
   // Sidebar options
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
 
-  // Native-Feeling Sliding Desktop Notification Toast Trigger
+  // Native-feeling notification toast trigger
   const triggerDesktopToast = useCallback((title: string, message: string, type: 'info' | 'success' | 'warn' | 'error' = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setDesktopToasts(prev => [...prev, { id, title, message, type }]);
-    
+
     try {
       const audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
       const osc = audioCtx.createOscillator();
@@ -206,7 +245,7 @@ export default function App() {
     }, 4500);
   }, []);
 
-  // System Helpers
+  // System helpers
   const appendSystemLog = useCallback((level: 'info' | 'success' | 'warn' | 'error', module: string, message: string) => {
     const newLog: SystemLogEntry = {
       id: `L-${Date.now().toString().slice(-4)}`,
@@ -235,27 +274,267 @@ export default function App() {
     setAuditTrail(prev => [newEntry, ...prev]);
   }, []);
 
-  // Register Service Worker & sync contracts for offline/background computer alerts
+  // ---------------------------------------------------------------------------
+  // Data hydration (reads only from the encrypted desktop vault / browser storage)
+  // ---------------------------------------------------------------------------
+  const hydrateData = useCallback(async () => {
+    const loaded = await loadAppData();
+    setContracts(loaded.contracts ?? INITIAL_CONTRACTS);
+    setActiveThresholds(loaded.thresholds ?? [...DEFAULT_THRESHOLDS]);
+    setEmailConfig(loaded.emailConfig ?? { ...DEFAULT_EMAIL_CONFIG });
+    setStorageWarning(loaded.warnings.length > 0 ? loaded.warnings.join(' ') : null);
+    setPersistenceBlocked(!loaded.persistenceAvailable);
+    setSelectedContractId(null);
+    setStorageReady(true);
+    setIsBootstrapping(false);
+
+    if (IS_DESKTOP_RUNTIME) {
+      const [info, status, permission] = await Promise.all([
+        getStorageInfoSafe(),
+        getLockStatusSafe(),
+        getAppNotificationPermission(),
+      ]);
+      setStorageInfo(info);
+      if (status) setLockStatus(status);
+      setNotificationPermission(permission);
+    } else {
+      setNotificationPermission(getComputerNotificationPermission());
+    }
+  }, []);
+
+  // Cold start: purge legacy notification stores, check lock state first (desktop),
+  // then hydrate app data. Never reads the vault while locked.
   useEffect(() => {
-    registerNotificationServiceWorker().then(({ registration }) => {
-      setSwActive(!!registration);
-    });
+    let cancelled = false;
+
+    const boot = async () => {
+      if (IS_DESKTOP_BRIDGE_MISSING) {
+        // Fail closed: never fall back to plaintext browser storage when the
+        // Electron preload bridge is missing.
+        setStorageReady(false);
+        setPersistenceBlocked(true);
+        setStorageWarning(
+          'The secure desktop bridge failed to load. CEMS will not read or write plaintext browser storage; restart the app or reinstall it.',
+        );
+        setIsBootstrapping(false);
+        return;
+      }
+      if (IS_DESKTOP_RUNTIME) {
+        await deleteLegacyNotificationDb();
+        scrubLegacySecretsOnDesktop();
+        const status = await getLockStatusSafe();
+        if (cancelled) return;
+        setLockStatus(status);
+        if (status?.pinEnabled && status.locked) {
+          lockedRef.current = true;
+          setStorageReady(false);
+          setIsBootstrapping(false);
+          return;
+        }
+      }
+      lockedRef.current = false;
+      if (cancelled) return;
+      await hydrateData();
+    };
+
+    void boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrateData]);
+
+  // Unlock handler passed to AppLockScreen. Verification happens in the main process.
+  const handleUnlock = useCallback(async (pin: string): Promise<PinResult> => {
+    const bridge = getDesktopBridge();
+    if (!IS_DESKTOP_RUNTIME || !bridge?.verifyPin) {
+      return { ok: false, error: 'The lock service is unavailable.' };
+    }
+
+    let result: PinResult;
+    try {
+      result = await bridge.verifyPin(pin);
+    } catch {
+      return { ok: false, error: 'The lock service did not respond. Try again.' };
+    }
+
+    if (result.ok) {
+      lockedRef.current = false;
+      lastActivityRef.current = Date.now();
+      setIsBootstrapping(true);
+      await hydrateData();
+    } else {
+      const status = await getLockStatusSafe();
+      if (status) setLockStatus(status);
+    }
+    return result;
+  }, [hydrateData]);
+
+  // ---------------------------------------------------------------------------
+  // App lock: manual lock + idle auto-lock (desktop only)
+  // ---------------------------------------------------------------------------
+  const lockApplication = useCallback(async (): Promise<OperationResult> => {
+    const bridge = getDesktopBridge();
+    if (!IS_DESKTOP_RUNTIME || !bridge?.lock) {
+      return { ok: false, error: 'App lock is only available in the Windows desktop app.' };
+    }
+    if (lockedRef.current) return { ok: true };
+
+    let result: OperationResult;
+    try {
+      result = await bridge.lock();
+    } catch {
+      return { ok: false, error: 'The lock service did not respond. Try again.' };
+    }
+    if (!result || result.ok !== true) {
+      return { ok: false, error: result?.error || 'Set up app lock first, then you can lock CEMS.' };
+    }
+
+    lockedRef.current = true;
+    setStorageReady(false);
+    setIsBootstrapping(true);
+
+    // Clear sensitive data from React state only after the main process confirms the lock.
+    setContracts([]);
+    setActiveThresholds([]);
+    setEmailConfig({ ...DEFAULT_EMAIL_CONFIG });
+    setSelectedContractId(null);
+    setShowFileExplorer(false);
+    setShowCommandPalette(false);
+    setDesktopToasts([]);
+
+    window.location.reload();
+    return { ok: true };
   }, []);
 
   useEffect(() => {
-    const thresholdsWithExpiry = Array.from(new Set([...activeThresholds, 0]));
-    syncContractsToBackgroundWorker(contracts, thresholdsWithExpiry, false);
-  }, [contracts, activeThresholds]);
+    if (!IS_DESKTOP_RUNTIME) return;
+    if (isBootstrapping || !storageReady) return;
+    if (!lockStatus?.pinEnabled || lockStatus.locked) return;
+    const minutes = lockStatus.autoLockMinutes;
+    if (!Number.isFinite(minutes) || minutes <= 0) return;
 
-  // Automatic periodic check while app is open + initial check when granted
+    const timeoutMs = minutes * 60 * 1000;
+    lastActivityRef.current = Date.now();
+
+    const activityEvents: Array<'mousedown' | 'keydown' | 'touchstart' | 'scroll' | 'wheel' | 'pointerdown'> = [
+      'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel', 'pointerdown',
+    ];
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+    activityEvents.forEach((eventName) => {
+      window.addEventListener(eventName, markActivity, { capture: true, passive: true });
+    });
+
+    const checkIdle = () => {
+      if (lockedRef.current) return;
+      if (Date.now() - lastActivityRef.current >= timeoutMs) {
+        void lockApplication();
+      }
+    };
+    const intervalId = window.setInterval(checkIdle, 15000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') checkIdle();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      activityEvents.forEach((eventName) => {
+        window.removeEventListener(eventName, markActivity, { capture: true });
+      });
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isBootstrapping, storageReady, lockStatus?.pinEnabled, lockStatus?.locked, lockStatus?.autoLockMinutes, lockApplication]);
+
+  // ---------------------------------------------------------------------------
+  // Persistence (vault on desktop, localStorage on web/mobile). Runs only once
+  // hydrated, unlocked, and not blocked. Desktop never writes plaintext fallback.
+  // ---------------------------------------------------------------------------
+  const reportPersistenceFailure = useCallback(() => {
+    setPersistenceBlocked(true);
+    setStorageWarning(
+      IS_DESKTOP_RUNTIME
+        ? 'The encrypted vault could not save your latest changes. They remain in memory for this session only.'
+        : 'Browser storage could not save your latest changes. They remain in memory for this session only.'
+    );
+  }, []);
+
+  const persistenceAllowed =
+    !isBootstrapping &&
+    storageReady &&
+    !persistenceBlocked &&
+    !(IS_DESKTOP_RUNTIME && (lockedRef.current || Boolean(lockStatus?.locked)));
+
+  useEffect(() => {
+    if (!persistenceAllowed) return;
+    void saveAppDataValue('contracts', contracts).then(ok => {
+      if (!ok) reportPersistenceFailure();
+    });
+  }, [contracts, persistenceAllowed, reportPersistenceFailure]);
+
+  useEffect(() => {
+    if (!persistenceAllowed) return;
+    void saveAppDataValue('thresholds', activeThresholds).then(ok => {
+      if (!ok) reportPersistenceFailure();
+    });
+  }, [activeThresholds, persistenceAllowed, reportPersistenceFailure]);
+
+  useEffect(() => {
+    if (!persistenceAllowed) return;
+    void saveAppDataValue('emailConfig', emailConfig).then(ok => {
+      if (!ok) reportPersistenceFailure();
+    });
+  }, [emailConfig, persistenceAllowed, reportPersistenceFailure]);
+
+  // ---------------------------------------------------------------------------
+  // Notifications: service worker registration, background sync, expiry scans
+  // ---------------------------------------------------------------------------
+  const notificationsEnabled = isInstalled && !showSplash && storageReady && !isBootstrapping &&
+    !(IS_DESKTOP_RUNTIME && (lockedRef.current || Boolean(lockStatus?.locked)));
+
+  useEffect(() => {
+    if (!notificationsEnabled) return;
+    let cancelled = false;
+    registerNotificationServiceWorker().then(({ registration }) => {
+      if (!cancelled) setSwActive(Boolean(registration));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [notificationsEnabled]);
+
+  useEffect(() => {
+    if (!notificationsEnabled) return;
+    const thresholdsWithExpiry = Array.from(new Set([...activeThresholds, 0]));
+    void syncContractsToBackgroundWorker(contracts, thresholdsWithExpiry, false);
+  }, [contracts, activeThresholds, notificationsEnabled]);
+
   const runComputerExpiryScan = useCallback(async (forceAll = false) => {
+    if (isBootstrapping || !storageReady) return;
+    if (IS_DESKTOP_RUNTIME && lockedRef.current) return;
+
+    const permission = await getAppNotificationPermission();
+    if (permission !== 'granted') {
+      if (forceAll) {
+        triggerDesktopToast(
+          'Expiry scan',
+          IS_DESKTOP_RUNTIME
+            ? 'Desktop notifications are not available on this system.'
+            : 'Desktop alerts are not allowed yet. Use “Allow alerts” first, then run the scan.',
+          'warn'
+        );
+      }
+      return;
+    }
+
     const thresholdsWithExpiry = Array.from(new Set([...activeThresholds, 0]));
     const fired = await evaluateAndDispatchComputerNotifications(contracts, thresholdsWithExpiry, forceAll);
     if (fired.length > 0) {
       appendSystemLog(
         'warn',
-        'Desktop Alerter',
-        `Dispatched ${fired.length} computer expiry notification(s) (${fired[0].title}: ${fired[0].urgencyLabel}).`
+        'Expiry alerts',
+        `Dispatched ${fired.length} desktop expiry notification${fired.length === 1 ? '' : 's'} (${fired[0].title}: ${fired[0].urgencyLabel}).`
       );
     } else if (forceAll) {
       triggerDesktopToast(
@@ -264,39 +543,40 @@ export default function App() {
         'info'
       );
     }
-  }, [contracts, activeThresholds, appendSystemLog, triggerDesktopToast]);
+  }, [contracts, activeThresholds, isBootstrapping, storageReady, appendSystemLog, triggerDesktopToast]);
 
   useEffect(() => {
-    if (!isInstalled || showSplash || notificationPermission !== 'granted') return;
-    runComputerExpiryScan(false);
+    if (!notificationsEnabled) return;
+    if (notificationPermission !== 'granted') return;
+    void runComputerExpiryScan(false);
     const intervalId = window.setInterval(() => {
-      runComputerExpiryScan(false);
+      void runComputerExpiryScan(false);
     }, 60 * 60 * 1000);
     return () => window.clearInterval(intervalId);
-  }, [isInstalled, showSplash, notificationPermission, runComputerExpiryScan]);
+  }, [notificationsEnabled, notificationPermission, runComputerExpiryScan]);
 
   const handleRequestComputerPermission = async () => {
     const result = await requestComputerNotificationPermission();
     setNotificationPermission(result);
     if (result === 'granted') {
       const { registration } = await registerNotificationServiceWorker();
-      setSwActive(!!registration);
+      setSwActive(Boolean(registration));
       const thresholdsWithExpiry = Array.from(new Set([...activeThresholds, 0]));
       await syncContractsToBackgroundWorker(contracts, thresholdsWithExpiry, false);
       await runComputerExpiryScan(true);
-      appendSystemLog('success', 'Desktop Alerter', 'Computer notification permission granted. Background expiry monitor is active.');
+      appendSystemLog(
+        'success',
+        'Expiry alerts',
+        IS_DESKTOP_RUNTIME
+          ? 'Desktop notifications allowed. Expiry alerts will appear as Windows notifications while CEMS is running.'
+          : 'Desktop notification permission granted. Expiry alerts are active.'
+      );
     } else if (result === 'denied') {
-      appendSystemLog('warn', 'Desktop Alerter', 'Computer notifications were blocked by browser permissions.');
+      appendSystemLog('warn', 'Expiry alerts', 'Desktop notifications were blocked by browser or system permissions.');
     }
   };
 
-  // SQLite Manual Snapshot Backup Handler
-  const handleTriggerManualBackup = useCallback(() => {
-    appendSystemLog('success', 'Database Sync', 'Manual database snapshot saved: backups/cems_manual_pre_import_' + new Date().toISOString().split('T')[0] + '.db');
-    appendAuditTrail('Backup Created', 'System Configuration', 'Admin Operator', undefined, 'CEMS.db', undefined, 'Manual sqlite snapshot written successfully to AppData Local directory.');
-  }, [appendSystemLog, appendAuditTrail]);
-
-  // Setup Keyboard shortcuts for Desktop shell
+  // Setup keyboard shortcuts for desktop shell
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (((e.ctrlKey || e.metaKey) && e.key === 'k') || ((e.ctrlKey || e.metaKey) && e.key === 'f')) {
@@ -322,136 +602,198 @@ export default function App() {
           e.preventDefault();
           setActiveTab('Settings');
           triggerDesktopToast('Shortcut', 'Settings opened.', 'info');
-        } else if (k === 'b') {
-          e.preventDefault();
-          handleTriggerManualBackup();
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [triggerDesktopToast, handleTriggerManualBackup]);
+  }, [triggerDesktopToast]);
 
-  // State handlers passed to views
-  const handleTriggerSMTPTest = (
-    recipient: string, 
-    subject: string, 
-    contractId: string, 
-    contractTitle: string,
-    sender?: string,
-    status: 'Sent' | 'Failed' | 'Queued' = 'Sent',
-    errorMessage?: string
-  ) => {
-    const now = new Date();
-    const dateStr = now.toISOString().split('T')[0];
-    const timeStr = now.toTimeString().split(' ')[0];
-    
-    const newLog: EmailNotificationLog = {
-      id: `EM-${Date.now().toString().slice(-4)}`,
-      date: dateStr,
-      time: timeStr,
-      sender: sender || emailConfig.senderEmail,
-      recipient,
-      subject,
-      status,
-      contractId,
-      contractTitle,
-      retryCount: 0,
-      errorMessage
-    };
-    setEmailLogs(prev => [newLog, ...prev]);
-    
-    if (status === 'Sent') {
-      appendSystemLog('success', 'SMTP Transporter', `SMTP outbox transmission completed to: ${recipient}`);
-      appendAuditTrail('SMTP Dispatch Success', 'Notifications', 'Admin Operator', contractId, contractTitle, undefined, `Dispatched SMTP outbox signal to: ${recipient}`);
-    } else {
-      appendSystemLog('error', 'SMTP Transporter', `SMTP outbox transmission failed to: ${recipient}. Error: ${errorMessage}`);
-      appendAuditTrail('SMTP Dispatch Failure', 'Notifications', 'Admin Operator', contractId, contractTitle, undefined, `Failed SMTP outbox signal to: ${recipient}. Error: ${errorMessage}`);
+  // ---------------------------------------------------------------------------
+  // Security / data handlers (Settings, Reminders, Lock screen)
+  // ---------------------------------------------------------------------------
+  const handleConfigurePin = useCallback((pin: string): Promise<PinResult> => {
+    const bridge = getDesktopBridge();
+    if (!IS_DESKTOP_RUNTIME || !bridge?.configurePin) {
+      return Promise.resolve({ ok: false, error: 'App lock is only available in the Windows desktop app.' });
     }
-  };
+    return bridge.configurePin(pin)
+      .then(async (result) => {
+        const status = await getLockStatusSafe();
+        if (status) setLockStatus(status);
+        return result;
+      })
+      .catch(() => ({ ok: false, error: 'The lock service did not respond. Try again.' }));
+  }, []);
 
-  const handleRetryEmail = (id: string, customStatus?: 'Sent' | 'Failed', customErrorMessage?: string) => {
-    const now = new Date();
-    const dateStr = now.toISOString().split('T')[0];
-    const timeStr = now.toTimeString().split(' ')[0];
+  const handleChangePin = useCallback((currentPin: string, newPin: string): Promise<PinResult> => {
+    const bridge = getDesktopBridge();
+    if (!IS_DESKTOP_RUNTIME || !bridge?.changePin) {
+      return Promise.resolve({ ok: false, error: 'App lock is only available in the Windows desktop app.' });
+    }
+    return bridge.changePin(currentPin, newPin)
+      .then(async (result) => {
+        const status = await getLockStatusSafe();
+        if (status) setLockStatus(status);
+        return result;
+      })
+      .catch(() => ({ ok: false, error: 'The lock service did not respond. Try again.' }));
+  }, []);
 
-    setEmailLogs(prev => prev.map(log => {
-      if (log.id === id) {
-        const isSuccess = customStatus ? customStatus === 'Sent' : true;
-        return {
-          ...log,
-          status: isSuccess ? 'Sent' : 'Failed',
-          date: dateStr,
-          time: timeStr,
-          retryCount: log.retryCount + 1,
-          errorMessage: isSuccess ? undefined : (customErrorMessage || log.errorMessage)
-        };
+  const handleDisablePin = useCallback((currentPin: string): Promise<PinResult> => {
+    const bridge = getDesktopBridge();
+    if (!IS_DESKTOP_RUNTIME || !bridge?.disablePin) {
+      return Promise.resolve({ ok: false, error: 'App lock is only available in the Windows desktop app.' });
+    }
+    return bridge.disablePin(currentPin)
+      .then(async (result) => {
+        const status = await getLockStatusSafe();
+        if (status) setLockStatus(status);
+        return result;
+      })
+      .catch(() => ({ ok: false, error: 'The lock service did not respond. Try again.' }));
+  }, []);
+
+  const handleSetAutoLock = useCallback(async (minutes: number): Promise<OperationResult> => {
+    const bridge = getDesktopBridge();
+    if (!IS_DESKTOP_RUNTIME || !bridge?.setAutoLock) {
+      return { ok: false, error: 'App lock is only available in the Windows desktop app.' };
+    }
+    try {
+      const result = await bridge.setAutoLock(minutes);
+      const status = await getLockStatusSafe();
+      if (status) setLockStatus(status);
+      if (result.ok) {
+        appendSystemLog(
+          'success',
+          'App Lock',
+          minutes === 0
+            ? 'Auto-lock set to never (CEMS still locks on launch and when you lock it manually).'
+            : `Auto-lock set to ${minutes} minute${minutes === 1 ? '' : 's'} of inactivity.`
+        );
       }
-      return log;
-    }));
-    
-    const isSuccess = customStatus ? customStatus === 'Sent' : true;
-    if (isSuccess) {
-      appendSystemLog('success', 'SMTP Transporter', `Manually retried outbox delivery for log ID ${id}. Delivery success.`);
-      appendAuditTrail('Email Retry Triggered', 'Notifications', 'Admin Operator', undefined, undefined, undefined, `Manually retried outbox message ID ${id}. Result: Sent.`);
-    } else {
-      appendSystemLog('error', 'SMTP Transporter', `Manually retried outbox delivery for log ID ${id}. Delivery failed: ${customErrorMessage}`);
-      appendAuditTrail('Email Retry Triggered', 'Notifications', 'Admin Operator', undefined, undefined, undefined, `Manually retried outbox message ID ${id}. Result: Failed - ${customErrorMessage}`);
+      return result;
+    } catch {
+      return { ok: false, error: 'The lock service did not respond. Try again.' };
     }
-  };
+  }, [appendSystemLog]);
+
+  const handleLockNow = useCallback(async (): Promise<OperationResult> => {
+    const bridge = getDesktopBridge();
+    if (!IS_DESKTOP_RUNTIME || !bridge?.lock) {
+      return { ok: false, error: 'App lock is only available in the Windows desktop app.' };
+    }
+    if (!lockStatus?.pinEnabled) {
+      return { ok: false, error: 'Set up app lock first, then you can lock CEMS.' };
+    }
+    return lockApplication();
+  }, [lockStatus?.pinEnabled, lockApplication]);
+
+  const handleOpenUserGuide = useCallback(async (): Promise<OpenGuideResult> => {
+    const bridge = getDesktopBridge();
+    if (!IS_DESKTOP_RUNTIME || !bridge?.openUserGuide) {
+      return { ok: false, error: 'The user guide opens from the installed desktop app (README.md next to the application).' };
+    }
+    try {
+      const result = await bridge.openUserGuide();
+      if (result.ok) {
+        appendSystemLog('info', 'User Guide', `Opened the CEMS user guide${result.path ? ` (${result.path})` : ''}.`);
+      }
+      return result;
+    } catch {
+      return { ok: false, error: 'The user guide could not be opened.' };
+    }
+  }, [appendSystemLog]);
+
+  const handleExportData = useCallback(async (fileName?: string): Promise<ExportResult> => {
+    try {
+      const payload = buildExportPayload({
+        contracts,
+        thresholds: activeThresholds,
+        emailConfig,
+        appVersion: storageInfo?.appVersion || getDesktopVersion(),
+      });
+      const content = JSON.stringify(payload, null, 2);
+      const targetName = fileName?.trim() || buildExportFileName();
+      const bridge = getDesktopBridge();
+
+      if (IS_DESKTOP_RUNTIME && bridge?.exportData) {
+        const result = await bridge.exportData(targetName, content);
+        if (result.ok) {
+          appendSystemLog('success', 'Data Export', `Exported contracts, thresholds and reminder preferences to ${result.path || targetName}.`);
+          appendAuditTrail('Data Exported', 'System Configuration', 'Admin Operator', undefined, result.path || targetName, undefined, 'Exported plaintext JSON snapshot of contracts, thresholds and reminder preferences. No secrets are included.');
+        }
+        return result;
+      }
+
+      downloadJsonInBrowser(targetName, content);
+      appendSystemLog('success', 'Data Export', `Downloaded ${targetName} (contracts, thresholds, reminder preferences).`);
+      appendAuditTrail('Data Exported', 'System Configuration', 'Admin Operator', undefined, targetName, undefined, 'Downloaded JSON export from browser storage. No secrets are included.');
+      return { ok: true, path: targetName };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Export failed.' };
+    }
+  }, [contracts, activeThresholds, emailConfig, storageInfo?.appVersion, appendSystemLog, appendAuditTrail]);
+
+  const handlePrepareReminder = useCallback(async (contract: Contract): Promise<boolean> => {
+    const draft = buildReminderDraft(contract, emailConfig);
+    const copied = await copyToClipboard(draft.text);
+    if (copied) {
+      appendSystemLog(
+        'success',
+        'Reminders',
+        `Reminder draft copied for ${contract.referenceNumber}. Paste it into your own email client to send - CEMS does not send email.`
+      );
+      appendAuditTrail(
+        'Reminder Draft Copied',
+        'Reminders',
+        'Admin Operator',
+        contract.id,
+        contract.title,
+        undefined,
+        `Copied local reminder draft for ${draft.recipient}. No email was sent by CEMS.`
+      );
+    } else {
+      appendSystemLog(
+        'warn',
+        'Reminders',
+        `Could not copy the reminder draft for ${contract.referenceNumber}. Open the preview and copy the text manually.`
+      );
+    }
+    return copied;
+  }, [emailConfig, appendSystemLog, appendAuditTrail]);
 
   const handleRestoreMockData = () => {
     setContracts(INITIAL_CONTRACTS);
+    setActiveThresholds([...DEFAULT_THRESHOLDS]);
     setVendors(INITIAL_VENDORS);
     setAuditTrail(INITIAL_AUDIT_TRAIL);
     setSystemLogs(INITIAL_SYSTEM_LOGS);
-    setEmailLogs(INITIAL_EMAIL_LOGS);
     setSelectedContractId(null);
-    appendSystemLog('success', 'Database Sync', 'Reverted local caches back to original baseline datasets.');
-    appendAuditTrail('Database Restore', 'System Configuration', 'Admin Operator', undefined, undefined, undefined, 'Restored initial sample contract monitoring records.');
+    appendSystemLog('success', 'Sample Data', 'Restored the original sample contracts and default reminder thresholds.');
+    appendAuditTrail('Sample Data Restored', 'System Configuration', 'Admin Operator', undefined, undefined, undefined, 'Replaced contracts and reminder thresholds with the original sample dataset.');
   };
 
+  // ---------------------------------------------------------------------------
+  // Contract handlers
+  // ---------------------------------------------------------------------------
   const handleUpdateContract = (updatedContract: Contract) => {
     setContracts(prev => prev.map(c => c.id === updatedContract.id ? updatedContract : c));
-    appendSystemLog('success', 'Ledger Editor', `Updated contract file metrics: ${updatedContract.title}`);
-    appendAuditTrail('Contract Updated', 'Contracts', 'Admin Operator', updatedContract.id, updatedContract.title, undefined, `Metrics updated in central database registry.`);
+    appendSystemLog('success', 'Registry', `Updated contract record: ${updatedContract.title}`);
+    appendAuditTrail('Contract Updated', 'Contracts', 'Admin Operator', updatedContract.id, updatedContract.title, undefined, 'Contract details updated in the local registry.');
   };
 
   const handleImportSuccess = async (importedContracts: Contract[], fileName: string) => {
     const mergedContracts = [...importedContracts, ...contracts];
     setContracts(mergedContracts);
-    appendSystemLog('success', 'Importer Service', `Evaluated "${fileName}" and armed ${importedContracts.length} contract expiry monitors.`);
-    appendAuditTrail('Spreadsheet Ingestion', 'Contracts', 'Admin Operator', undefined, fileName, undefined, `Ingested ${importedContracts.length} contracts with 30/15/7/3/1-day reminder schedules.`);
+    appendSystemLog('success', 'Importer Service', `Evaluated "${fileName}" and added ${importedContracts.length} contract${importedContracts.length === 1 ? '' : 's'} to the register.`);
+    appendAuditTrail('Spreadsheet Ingestion', 'Contracts', 'Admin Operator', undefined, fileName, undefined, `Imported ${importedContracts.length} contracts from spreadsheet.`);
 
-    // Queue reminder emails for newly imported contracts expiring within 30 days
-    const today = getTodayDateStr();
-    const urgentImports = importedContracts.filter(c => calculateDaysRemaining(c.endDate, today) <= 30);
-    if (urgentImports.length > 0) {
-      const nowTime = new Date().toTimeString().split(' ')[0];
-      const queuedEmails: EmailNotificationLog[] = urgentImports.map((c, idx) => {
-        const dLeft = calculateDaysRemaining(c.endDate, today);
-        return {
-          id: `EM-IMP-${Date.now().toString().slice(-4)}-${idx + 1}`,
-          date: today,
-          time: nowTime,
-          sender: emailConfig.senderEmail,
-          recipient: c.managerEmail || emailConfig.recipientEmail,
-          subject: dLeft < 0
-            ? `EXPIRED ALERT: ${c.referenceNumber} (${c.title}) expired ${Math.abs(dLeft)}d ago`
-            : `EXPIRY REMINDER (${dLeft}d remaining): ${c.referenceNumber} - ${c.title}`,
-          status: 'Queued',
-          contractId: c.id,
-          contractTitle: c.title,
-          retryCount: 0
-        };
-      });
-      setEmailLogs(prev => [...queuedEmails, ...prev]);
-    }
-
-    // Sync to Service Worker & immediately dispatch OS computer alerts if permitted
+    // Sync to service worker (web only) & dispatch desktop alerts if allowed
     const thresholdsWithExpiry = Array.from(new Set([...activeThresholds, 0]));
     await syncContractsToBackgroundWorker(mergedContracts, thresholdsWithExpiry, false);
-    if (getComputerNotificationPermission() === 'granted') {
+    const permission = await getAppNotificationPermission();
+    if (permission === 'granted') {
       await evaluateAndDispatchComputerNotifications(importedContracts, thresholdsWithExpiry, true);
     }
   };
@@ -460,10 +802,11 @@ export default function App() {
     const nextContracts = [c, ...contracts];
     setContracts(nextContracts);
     appendSystemLog('success', 'Registry', `Added new contract record: ${c.title}`);
-    appendAuditTrail('Contract Created', 'Contracts', 'Admin Operator', c.id, c.title, undefined, `Created manual contract entry in central registry.`);
+    appendAuditTrail('Contract Created', 'Contracts', 'Admin Operator', c.id, c.title, undefined, 'Created manual contract entry in the registry.');
     const thresholdsWithExpiry = Array.from(new Set([...activeThresholds, 0]));
     await syncContractsToBackgroundWorker(nextContracts, thresholdsWithExpiry, false);
-    if (getComputerNotificationPermission() === 'granted') {
+    const permission = await getAppNotificationPermission();
+    if (permission === 'granted') {
       await evaluateAndDispatchComputerNotifications([c], thresholdsWithExpiry, true);
     }
   };
@@ -472,14 +815,14 @@ export default function App() {
     setContracts(prev => prev.map(c => c.id === id ? { ...c, status } : c));
     const title = contracts.find(c => c.id === id)?.title || 'Unknown';
     appendSystemLog('info', 'Registry', `Updated contract status to [${status}]: ${title}`);
-    appendAuditTrail('Status Manual Change', 'Contracts', 'Admin Operator', id, title, undefined, `Status shifted manually to: ${status}`);
+    appendAuditTrail('Status Manual Change', 'Contracts', 'Admin Operator', id, title, undefined, `Status changed manually to: ${status}`);
   };
 
   const handleDeleteContract = (id: string) => {
     const title = contracts.find(c => c.id === id)?.title || 'Unknown';
     setContracts(prev => prev.filter(c => c.id !== id));
-    appendSystemLog('warn', 'Registry', `Removed contract registry file: ${title}`);
-    appendAuditTrail('Contract Deleted', 'Contracts', 'Admin Operator', id, title, undefined, `Manually removed record from ledger archives.`);
+    appendSystemLog('warn', 'Registry', `Removed contract record: ${title}`);
+    appendAuditTrail('Contract Deleted', 'Contracts', 'Admin Operator', id, title, undefined, 'Removed record from the local registry.');
   };
 
   const handleNavigate = (page: string, targetContractId?: string) => {
@@ -499,12 +842,12 @@ export default function App() {
       { name: 'Dashboard', title: 'Executive Dashboard & KPI Panel' },
       { name: 'Import', title: 'Excel Expiry Evaluator & Import Console' },
       { name: 'ExcelTemplate', title: 'Excel Format Guide & Downloadable Sample' },
-      { name: 'Contracts', title: 'Contract Registry Database' },
+      { name: 'Contracts', title: 'Contract Registry' },
       { name: 'ExpiryCenter', title: 'Urgency Expiry Center Monitor' },
       { name: 'Calendar', title: 'Master Expiry Calendar' },
-      { name: 'Notifications', title: 'Email & Computer Reminder Center' },
+      { name: 'Notifications', title: 'Reminders - Desktop Alerts & Reminder Drafts' },
       { name: 'Reports', title: 'Analytical Expiry Reports' },
-      { name: 'Settings', title: 'System & Computer Notification Settings' }
+      { name: 'Settings', title: 'Settings, Reminder Preferences & Security' }
     ];
 
     pages.forEach(p => {
@@ -543,10 +886,11 @@ export default function App() {
     return (c.status === 'Expiring' || c.status === 'Active') && days <= 30;
   }).length;
 
-  // First thing after the workspace loads: a native summary notification.
-  // It is only sent after the user has explicitly enabled notifications.
+  // Launch summary notification, sent only after notifications are enabled.
   useEffect(() => {
     if (!isInstalled || showSplash || showNotificationPrompt) return;
+    if (isBootstrapping || !storageReady) return;
+    if (IS_DESKTOP_RUNTIME && (lockedRef.current || lockStatus?.locked)) return;
     if (!shouldShowLaunchNotification()) return;
 
     const timer = window.setTimeout(async () => {
@@ -557,18 +901,66 @@ export default function App() {
     }, 1600);
 
     return () => window.clearTimeout(timer);
-  }, [isInstalled, showSplash, showNotificationPrompt, contracts.length, expiringBadgeCount]);
+  }, [isInstalled, showSplash, showNotificationPrompt, contracts.length, expiringBadgeCount, isBootstrapping, storageReady, lockStatus?.locked]);
+
+  // ---------------------------------------------------------------------------
+  // Early screens: boot loader → desktop lock screen → installer → splash
+  // ---------------------------------------------------------------------------
+  const desktopVersion = storageInfo?.appVersion || getDesktopVersion();
+
+  if (isBootstrapping) {
+    return <BootLoadingScreen version={desktopVersion} />;
+  }
+
+  if (IS_DESKTOP_BRIDGE_MISSING) {
+    return (
+      <div
+        id="desktop-bridge-error"
+        role="alert"
+        className="h-[100dvh] w-full bg-[#061b26] text-white flex items-center justify-center p-6"
+      >
+        <div className="max-w-lg w-full bg-white/[0.04] border border-white/10 rounded-xl p-6">
+          <div className="flex items-center gap-2 text-[#c5a059] text-[12px] font-semibold uppercase tracking-[0.08em]">
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            Security notice
+          </div>
+          <h1 className="mt-3 text-[22px] font-semibold tracking-[-0.01em]">
+            CEMS could not start its secure desktop bridge
+          </h1>
+          <p className="mt-3 text-[14px] leading-relaxed text-white/70">
+            The secure preload bridge failed to load, so CEMS will not read or save your data in
+            plaintext browser storage and will not disable the app lock.
+          </p>
+          <p className="mt-2 text-[14px] leading-relaxed text-white/70">
+            Close and restart CEMS. If this message continues to appear, reinstall CEMS from the
+            official release.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (IS_DESKTOP_RUNTIME && lockStatus?.pinEnabled && lockStatus.locked) {
+    return (
+      <AppLockScreen
+        appName={emailConfig.appName || 'CEMS'}
+        version={desktopVersion}
+        initialStatus={lockStatus}
+        onVerify={handleUnlock}
+      />
+    );
+  }
 
   if (!isInstalled) {
     return (
-      <DesktopInstaller 
+      <DesktopInstaller
         onInstallComplete={(installPath, shortcuts) => {
           localStorage.setItem('cems_desktop_installed', 'true');
           localStorage.setItem('cems_install_path', installPath);
           localStorage.setItem('cems_shortcuts', JSON.stringify(shortcuts));
           setIsInstalled(true);
           setShowSplash(true);
-          appendSystemLog('success', 'Installation', `CEMS installed to ${installPath}`);
+          appendSystemLog('info', 'Welcome', `Continued to the local workspace (${installPath}).`);
         }}
       />
     );
@@ -594,27 +986,25 @@ export default function App() {
 
   return (
     <div id="desktop-shell" className="flex flex-col h-[100dvh] bg-[#061b26] overflow-hidden select-none">
-      
+
       {/* 1. NATIVE WINDOW SHELL TITLE BAR */}
       {!IS_NATIVE_MOBILE_RUNTIME && (
-        <DesktopTitleBar 
-          appName={emailConfig.appName}
+        <DesktopTitleBar
+          appName={emailConfig.appName || 'CEMS'}
           onExitConfirm={() => {
-            if (IS_DESKTOP_RUNTIME) {
-              window.cems?.quit();
+            const bridge = getDesktopBridge();
+            if (IS_DESKTOP_RUNTIME && bridge) {
+              bridge.quit?.();
               return;
             }
-            localStorage.removeItem('cems_desktop_installed');
-            setIsInstalled(false);
-            setShowSplash(true);
+            triggerDesktopToast('Exit CEMS', 'Close this browser tab or window to exit CEMS.', 'info');
           }}
-          onTriggerBackup={handleTriggerManualBackup}
         />
       )}
 
       {/* 2. CORE APPS CONTAINER */}
       <div id="application-shell" className="flex-1 flex min-h-0 bg-[#fbfaf6] text-[#0a2a3c] font-sans antialiased overflow-hidden select-none relative">
-      
+
       {/* Mobile sidebar backdrop */}
       {isMobileNavOpen && (
         <div
@@ -684,8 +1074,8 @@ export default function App() {
       </aside>
 
       {/* 2. MAIN APPLICATION CONTENT AREA */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        
+      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+
         {/* Top bar */}
         <header id="topbar" className="h-[68px] bg-white border-b border-[#e3dfd4] shrink-0 px-3 sm:px-5 flex justify-between items-center gap-3 select-none z-10">
 
@@ -715,7 +1105,7 @@ export default function App() {
 
           <div className="flex items-center gap-1.5">
 
-            {notificationPermission !== 'granted' && (
+            {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
               <button
                 onClick={handleRequestComputerPermission}
                 className="hidden md:flex items-center gap-1.5 h-10 px-3 mr-1 bg-amber-50 hover:bg-amber-100/80 border border-amber-200 text-amber-900 rounded-md text-[14px] font-medium transition-colors cursor-pointer whitespace-nowrap"
@@ -727,7 +1117,8 @@ export default function App() {
 
             <button
               onClick={() => setShowFileExplorer(true)}
-              title="AppData files"
+              title="Local data & security"
+              aria-label="Local data and security"
               className="h-10 w-10 flex items-center justify-center rounded-md text-[#8a887d] hover:text-[#0a2a3c] hover:bg-[#f2f0e9] transition-colors cursor-pointer"
             >
               <FolderOpen className="h-[18px] w-[18px]" />
@@ -736,6 +1127,7 @@ export default function App() {
             <button
               onClick={() => handleNavigate('Notifications')}
               title="Reminders"
+              aria-label="Open Reminders"
               className="relative h-10 w-10 flex items-center justify-center rounded-md text-[#8a887d] hover:text-[#0a2a3c] hover:bg-[#f2f0e9] transition-colors cursor-pointer"
             >
               <Bell className="h-[18px] w-[18px]" />
@@ -762,6 +1154,28 @@ export default function App() {
 
         </header>
 
+        {/* Storage / encryption warning (non-blocking) */}
+        {storageWarning && (
+          <div
+            role="status"
+            className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 sm:px-5 py-2.5 flex items-start gap-2.5 text-[13.5px] shrink-0"
+          >
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="leading-snug flex-1">
+              <span className="font-medium">Storage notice:</span> {storageWarning}
+            </p>
+            <button
+              type="button"
+              onClick={() => setStorageWarning(null)}
+              className="shrink-0 p-1 -m-1 rounded text-amber-700/70 hover:text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer"
+              title="Dismiss storage notice"
+              aria-label="Dismiss storage notice"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Desktop notification permission prompt */}
         {notificationPermission === 'default' && !dismissedNotifPrompt && (
           <div className="bg-[#0a2a3c] text-white px-4 sm:px-5 py-3 border-b border-white/[0.07] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-[14px] shrink-0">
@@ -769,7 +1183,7 @@ export default function App() {
               <BellRing className="h-3.5 w-3.5 text-[#c5a059] shrink-0" />
               <p className="leading-snug text-white/75">
                 <span className="font-medium text-white">Turn on desktop alerts</span>
-                <span className="text-white/50"> — get notified about expiring contracts even when this window is closed.</span>
+                <span className="text-white/50"> — see expiry notifications from CEMS on this device.</span>
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -794,7 +1208,7 @@ export default function App() {
         {/* Scrollable primary router container viewport */}
         <main id="main-scroller" className="flex-1 p-4 sm:p-6 xl:p-8 overflow-y-auto bg-[#fbfaf6]">
           <AnimatePresence mode="wait">
-            <motion.div 
+            <motion.div
               key={activeTab}
               initial={{ opacity: 0, y: 5 }}
               animate={{ opacity: 1, y: 0 }}
@@ -803,32 +1217,32 @@ export default function App() {
               className="h-full"
             >
               {(() => {
-                switch(activeTab) {
+                switch (activeTab) {
                   case 'Dashboard':
                     return (
-                      <DashboardView 
-                        contracts={contracts} 
-                        vendors={vendors} 
+                      <DashboardView
+                        contracts={contracts}
+                        vendors={vendors}
                         onNavigate={handleNavigate}
                       />
                     );
                   case 'Import':
                     return (
-                      <ImportExcelView 
+                      <ImportExcelView
                         onImportCompleted={handleImportSuccess}
                         onNavigate={handleNavigate}
                       />
                     );
                   case 'ExcelTemplate':
                     return (
-                      <ExcelTemplateView 
+                      <ExcelTemplateView
                         onNavigate={handleNavigate}
                       />
                     );
                   case 'Contracts':
                     return (
-                      <ContractsView 
-                        contracts={contracts} 
+                      <ContractsView
+                        contracts={contracts}
                         onAddContract={handleAddContract}
                         onUpdateContractStatus={handleUpdateContractStatus}
                         onDeleteContract={handleDeleteContract}
@@ -837,7 +1251,7 @@ export default function App() {
                     );
                   case 'ContractDetails':
                     return (
-                      <ContractDetailsView 
+                      <ContractDetailsView
                         contractId={selectedContractId || contracts[0]?.id || 'C-2026-091'}
                         contracts={contracts}
                         onUpdateContract={handleUpdateContract}
@@ -846,48 +1260,59 @@ export default function App() {
                     );
                   case 'ExpiryCenter':
                     return (
-                      <ExpiryCenterView 
+                      <ExpiryCenterView
                         contracts={contracts}
                         onNavigate={handleNavigate}
-                        onTriggerEmail={handleTriggerSMTPTest}
+                        onPrepareReminder={handlePrepareReminder}
                       />
                     );
                   case 'Calendar':
                     return (
-                      <CalendarView 
-                        contracts={contracts} 
+                      <CalendarView
+                        contracts={contracts}
                         onNavigate={handleNavigate}
                       />
                     );
                   case 'Notifications':
                     return (
-                      <NotificationsView 
-                        emailLogs={emailLogs} 
+                      <NotificationsView
+                        contracts={contracts}
+                        activeThresholds={activeThresholds}
                         emailConfig={emailConfig}
-                        setEmailConfig={setEmailConfig}
-                        onTriggerSMTPTest={handleTriggerSMTPTest}
-                        onRetryEmail={handleRetryEmail}
                         notificationPermission={notificationPermission}
                         swActive={swActive}
+                        isDesktop={IS_DESKTOP_RUNTIME}
                         onRequestComputerPermission={handleRequestComputerPermission}
                         onTestComputerNotification={sendTestComputerNotification}
                         onScanExpiriesNow={() => runComputerExpiryScan(true)}
+                        onPrepareReminder={handlePrepareReminder}
+                        onNavigate={handleNavigate}
                       />
                     );
                   case 'Reports':
                     return <ReportsView contracts={contracts} />;
                   case 'Settings':
                     return (
-                      <SettingsView 
-                        onRestoreMockData={handleRestoreMockData} 
+                      <SettingsView
+                        onRestoreMockData={handleRestoreMockData}
                         emailConfig={emailConfig}
                         setEmailConfig={setEmailConfig}
                         activeThresholds={activeThresholds}
                         setActiveThresholds={setActiveThresholds}
                         notificationPermission={notificationPermission}
                         swActive={swActive}
+                        isDesktop={IS_DESKTOP_RUNTIME}
+                        lockStatus={lockStatus}
+                        storageInfo={storageInfo}
                         onRequestComputerPermission={handleRequestComputerPermission}
                         onTestComputerNotification={sendTestComputerNotification}
+                        onConfigurePin={handleConfigurePin}
+                        onChangePin={handleChangePin}
+                        onDisablePin={handleDisablePin}
+                        onSetAutoLock={handleSetAutoLock}
+                        onLockNow={handleLockNow}
+                        onOpenUserGuide={handleOpenUserGuide}
+                        onExportData={handleExportData}
                       />
                     );
                   default:
@@ -1012,7 +1437,7 @@ export default function App() {
         </AnimatePresence>
       </div>
 
-      {/* AppData explorer modal */}
+      {/* Local data & security modal */}
       <AnimatePresence>
         {showFileExplorer && (
           <div className="fixed inset-0 bg-[#061b26]/60 backdrop-blur-[2px] flex items-center justify-center z-50 p-4 select-none">
@@ -1022,24 +1447,35 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.99 }}
               transition={{ duration: 0.15, ease: 'easeOut' }}
               className="bg-white rounded-lg border border-[#e3dfd4] shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="local-data-panel-title"
             >
               <div className="bg-[#0a2a3c] text-white px-4 py-2.5 flex justify-between items-center">
                 <div className="flex items-center gap-2.5">
                   <div className="h-5 w-5 bg-[#c5a059] text-[#0a2a3c] flex items-center justify-center rounded-[3px] font-semibold text-[11px]">
                     C
                   </div>
-                  <h3 className="font-medium text-[15px]">AppData files</h3>
+                  <h3 id="local-data-panel-title" className="font-medium text-[15px]">Local data &amp; security</h3>
                 </div>
                 <button
                   onClick={() => setShowFileExplorer(false)}
                   className="h-9 w-9 flex items-center justify-center hover:bg-white/10 rounded-md text-white/60 hover:text-white transition-colors cursor-pointer"
-                  aria-label="Close"
+                  aria-label="Close local data and security panel"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
               <div className="p-4 bg-[#fbfaf6]">
-                <DesktopFileExplorer emailConfig={emailConfig} contractsCount={contracts.length} />
+                <DesktopFileExplorer
+                  contractsCount={contracts.length}
+                  thresholdsCount={activeThresholds.length}
+                  isDesktop={IS_DESKTOP_RUNTIME}
+                  storageInfo={storageInfo}
+                  lockStatus={lockStatus}
+                  onOpenUserGuide={handleOpenUserGuide}
+                  onClose={() => setShowFileExplorer(false)}
+                />
               </div>
             </motion.div>
           </div>
@@ -1052,7 +1488,7 @@ export default function App() {
           expiringCount={expiringBadgeCount}
           onDone={() => {
             setShowNotificationPrompt(false);
-            setNotificationPermission(getComputerNotificationPermission());
+            void getAppNotificationPermission().then(permission => setNotificationPermission(permission));
           }}
         />
       )}

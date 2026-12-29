@@ -1,4 +1,4 @@
-import { Contract, AuditTrailEntry, SystemLogEntry, Vendor, EmailNotificationLog } from '../types';
+import { Contract, AuditTrailEntry, SystemLogEntry, Vendor } from '../types';
 import { getTodayDateStr, addDaysToDateStr, buildReminderSchedule } from '../utils/dateUtils';
 
 const TODAY = getTodayDateStr();
@@ -316,22 +316,22 @@ export const INITIAL_AUDIT_TRAIL: AuditTrailEntry[] = [
   {
     id: 'AT-9021',
     timestamp: `${TODAY}T07:15:30Z`,
-    action: 'Email Dispatch',
-    category: 'Notifications',
-    operator: 'System Automator',
+    action: 'Reminder Draft Copied',
+    category: 'Reminders',
+    operator: 'Admin Operator',
     targetId: 'C-2026-088',
     targetName: 'Gas Purification Catalyst Supply - Uch Gas Plant',
-    newValues: '3-Day Expiry Reminder sent to GM Production & Descon HQ.'
+    newValues: 'Copied local reminder draft for the manager contact. No email was sent by CEMS.'
   },
   {
     id: 'AT-9020',
     timestamp: `${addDaysToDateStr(TODAY, -1)}T14:22:11Z`,
-    action: 'Document Uploaded',
+    action: 'Document Metadata Added',
     category: 'Contracts',
     operator: 'Noman Siddiqui (Procurement)',
     targetId: 'C-2026-115',
     targetName: 'Well Logging and Wireline Operations - Nashpa Field',
-    newValues: 'Uploaded: Halliburton_Nashpa_Logging_Scope.pdf'
+    newValues: 'Linked metadata record: Halliburton_Nashpa_Logging_Scope.pdf (file not stored).'
   },
   {
     id: 'AT-9019',
@@ -369,11 +369,10 @@ export const INITIAL_AUDIT_TRAIL: AuditTrailEntry[] = [
   {
     id: 'AT-9016',
     timestamp: `${addDaysToDateStr(TODAY, -5)}T10:11:22Z`,
-    action: 'SMTP Connection Reset',
+    action: 'Reminder Preferences Updated',
     category: 'System Configuration',
-    operator: 'Administrator',
-    prevValues: 'Host: old-smtp.cems.local',
-    newValues: 'Host: mail.cems.example (Port 587 TLS)'
+    operator: 'Admin Operator',
+    newValues: 'Updated default sender and recipient display emails for local drafts. No SMTP settings are stored.'
   }
 ];
 
@@ -382,109 +381,28 @@ export const INITIAL_SYSTEM_LOGS: SystemLogEntry[] = [
     id: 'L-1011',
     timestamp: `${TODAY}T07:45:00Z`,
     level: 'success',
-    module: 'System Initializer',
-    message: 'All system services started successfully. Database cache verified. Memory consumption at 14%.'
+    module: 'Workspace',
+    message: 'Local workspace initialized with the illustrative sample register.'
   },
   {
     id: 'L-1010',
-    timestamp: `${TODAY}T07:44:59Z`,
-    level: 'info',
-    module: 'HSE Scanner',
-    message: 'HSE standard compliance checks completed for active exploration blocks. Zero violations found.'
+    timestamp: `${TODAY}T07:40:02Z`,
+    level: 'warn',
+    module: 'Expiry Center',
+    message: 'Contract CEMS/PROC-FE/PROD-2019/2026 (Uch Gas Catalyst) expires in 3 days. Open Reminders to copy a draft.'
   },
   {
     id: 'L-1009',
-    timestamp: `${TODAY}T07:40:02Z`,
-    level: 'warn',
-    module: 'Contract Scheduler',
-    message: 'Contract CEMS/PROC-FE/PROD-2019/2026 (Uch Gas Catalyst) expires in 3 days. Elevated warning level triggered.'
+    timestamp: `${TODAY}T07:39:10Z`,
+    level: 'info',
+    module: 'Reminders',
+    message: 'System alerts appear only while CEMS is open and notifications are allowed. No background service runs.'
   },
   {
     id: 'L-1008',
-    timestamp: `${TODAY}T07:15:32Z`,
-    level: 'success',
-    module: 'Email Daemon',
-    message: 'Sent Uch Gas Plant expiry alert to Descon HQ and Production GM (gm.prod@cems.example).'
-  },
-  {
-    id: 'L-1007',
-    timestamp: `${addDaysToDateStr(TODAY, -1)}T23:59:59Z`,
+    timestamp: `${TODAY}T07:38:00Z`,
     level: 'info',
-    module: 'Data Archiver',
-    message: 'Daily localized JSON backup compressed and saved to backup vault.'
-  },
-  {
-    id: 'L-1006',
-    timestamp: `${addDaysToDateStr(TODAY, -1)}T12:00:01Z`,
-    level: 'warn',
-    module: 'Contract Daemon',
-    message: 'Fleet Logistics and Heavy Transport Charter contract has officially passed its end date. Status altered to Expired.'
-  },
-  {
-    id: 'L-1005',
-    timestamp: `${addDaysToDateStr(TODAY, -2)}T18:00:00Z`,
-    level: 'error',
-    module: 'SMTP Transporter',
-    message: 'Failed to send scheduled report draft to exploration-dep@cems.example. Reason: Connection timeout on port 465.'
-  },
-  {
-    id: 'L-1004',
-    timestamp: `${addDaysToDateStr(TODAY, -2)}T18:01:10Z`,
-    level: 'success',
-    module: 'SMTP Transporter',
-    message: 'SMTP retry successful. Outbox message dispatched securely after switching connection channel.'
-  }
-];
-
-export const INITIAL_EMAIL_LOGS: EmailNotificationLog[] = [
-  {
-    id: 'EM-921',
-    date: `${TODAY} 07:15`,
-    recipient: 'haroon.rasheed@example.com',
-    subject: 'URGENT: Contract Expiry Notice (3 Days Remaining) - Zeolite Catalyst',
-    status: 'Sent',
-    contractId: 'C-2026-088',
-    contractTitle: 'Gas Purification Catalyst Supply - Uch Gas Plant',
-    retryCount: 0
-  },
-  {
-    id: 'EM-920',
-    date: `${TODAY} 07:15`,
-    recipient: 'gm.prod@cems.example',
-    subject: 'CRITICAL WARNING: Uch Gas Plant Molecular Sieve Contract Expiry in 3 Days',
-    status: 'Sent',
-    contractId: 'C-2026-088',
-    contractTitle: 'Gas Purification Catalyst Supply - Uch Gas Plant',
-    retryCount: 0
-  },
-  {
-    id: 'EM-919',
-    date: `${TODAY} 06:00`,
-    recipient: 'gm.dril@cems.example',
-    subject: 'Contract Expiry Notice (15 Days Remaining) - Rig-85 Sinopec',
-    status: 'Sent',
-    contractId: 'C-2026-091',
-    contractTitle: 'Drilling Rig Services - Qadirpur Gas Field (Rig-85)',
-    retryCount: 0
-  },
-  {
-    id: 'EM-918',
-    date: `${addDaysToDateStr(TODAY, -2)} 18:00`,
-    recipient: 'exploration-dep@cems.example',
-    subject: 'Monthly Exploration Block Contract Renewal Status Report',
-    status: 'Sent',
-    contractId: 'C-2026-004',
-    contractTitle: '3D Seismic Data Acquisition - Kohlu Exploration Block',
-    retryCount: 1
-  },
-  {
-    id: 'EM-917',
-    date: `${addDaysToDateStr(TODAY, -15)} 06:00`,
-    recipient: 'z.wei@example.com',
-    subject: 'Contract Expiry Notice (30 Days Remaining) - Rig-85 Charter Agreement',
-    status: 'Sent',
-    contractId: 'C-2026-091',
-    contractTitle: 'Drilling Rig Services - Qadirpur Gas Field (Rig-85)',
-    retryCount: 0
+    module: 'Privacy',
+    message: 'Desktop app data is stored in the encrypted local vault. CEMS does not send email or telemetry.'
   }
 ];

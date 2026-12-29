@@ -1,19 +1,17 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Square, Minus, X, RefreshCw, LogOut, ArrowRight, ShieldCheck
+  Square, Minus, X, LogOut, ArrowRight, ShieldCheck
 } from 'lucide-react';
 
 interface DesktopTitleBarProps {
   appName: string;
   onExitConfirm: () => void;
-  onTriggerBackup: () => void;
 }
 
-export default function DesktopTitleBar({ appName, onExitConfirm, onTriggerBackup }: DesktopTitleBarProps) {
+export default function DesktopTitleBar({ appName, onExitConfirm }: DesktopTitleBarProps) {
   const [showExitDialog, setShowExitDialog] = useState(false);
   const [showMinimizeToast, setShowMinimizeToast] = useState(false);
-  const [isBackupAndExiting, setIsBackupAndExiting] = useState(false);
 
   const handleMinimize = () => {
     if (window.cems?.isDesktop) {
@@ -32,17 +30,6 @@ export default function DesktopTitleBar({ appName, onExitConfirm, onTriggerBacku
       return;
     }
     alert('Window already fills the available display.');
-  };
-
-  const handleBackupAndExit = () => {
-    setIsBackupAndExiting(true);
-    onTriggerBackup();
-
-    setTimeout(() => {
-      setIsBackupAndExiting(false);
-      setShowExitDialog(false);
-      onExitConfirm();
-    }, 1500);
   };
 
   return (
@@ -158,62 +145,44 @@ export default function DesktopTitleBar({ appName, onExitConfirm, onTriggerBacku
                 </div>
               </div>
 
-              {isBackupAndExiting ? (
-                <div className="py-8 text-center space-y-3">
-                  <RefreshCw className="h-5 w-5 text-[#c5a059] animate-spin mx-auto" />
-                  <p className="text-[13.5px] text-[#8a887d]">
-                    Saving a database snapshot before closing…
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="space-y-2 py-4">
-                    <button
-                      type="button"
-                      onClick={handleBackupAndExit}
-                      className="w-full p-3 bg-[#fbfaf6] hover:bg-[#f2f0e9] border border-[#e3dfd4] rounded-md text-left transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                    >
-                      <div>
-                        <span className="font-semibold block text-[14.5px] text-[#0a2a3c]">Back up, then exit</span>
-                        <span className="text-[13.5px] text-[#8a887d] block mt-0.5">Writes a snapshot and closes the window</span>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-[#8a887d] shrink-0" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowExitDialog(false);
-                        handleMinimize();
-                      }}
-                      className="w-full p-3 bg-white hover:bg-[#fbfaf6] border border-[#e3dfd4] rounded-md text-left transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                    >
-                      <div>
-                        <span className="font-semibold block text-[14.5px] text-[#0a2a3c]">Minimize window</span>
-                        <span className="text-[13.5px] text-[#8a887d] block mt-0.5">Keeps reminders running while minimized</span>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-[#8a887d] shrink-0" />
-                    </button>
+              <div className="space-y-2 py-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExitDialog(false);
+                    handleMinimize();
+                  }}
+                  className="w-full p-3 bg-white hover:bg-[#fbfaf6] border border-[#e3dfd4] rounded-md text-left transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div>
+                    <span className="font-semibold block text-[14.5px] text-[#0a2a3c]">Minimize window</span>
+                    <span className="text-[13.5px] text-[#8a887d] block mt-0.5">Keeps CEMS running so local expiry checks can run</span>
                   </div>
+                  <ArrowRight className="h-4 w-4 text-[#8a887d] shrink-0" />
+                </button>
+              </div>
 
-                  <div className="flex justify-end gap-2 pt-4 border-t border-[#f0ede4]">
-                    <button
-                      type="button"
-                      onClick={() => setShowExitDialog(false)}
-                      className="px-3.5 py-2 bg-white hover:bg-[#f2f0e9] border border-[#e3dfd4] rounded-md font-medium transition-colors cursor-pointer text-[#0a2a3c]"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onExitConfirm}
-                      className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-md font-medium transition-colors cursor-pointer"
-                    >
-                      Exit without backup
-                    </button>
-                  </div>
-                </>
-              )}
+              <div className="rounded-md border border-[#e3dfd4] bg-[#fbfaf6] p-3 text-[13px] text-[#6d6a60] leading-relaxed">
+                CEMS saves changes to its local vault automatically. Use <strong className="font-medium text-[#0a2a3c]">Settings &gt; Export data</strong> if
+                you want a manual JSON copy. There is no automatic backup on exit.
+              </div>
+
+              <div className="flex justify-end gap-2 pt-4 mt-4 border-t border-[#f0ede4]">
+                <button
+                  type="button"
+                  onClick={() => setShowExitDialog(false)}
+                  className="px-3.5 py-2 bg-white hover:bg-[#f2f0e9] border border-[#e3dfd4] rounded-md font-medium transition-colors cursor-pointer text-[#0a2a3c]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={onExitConfirm}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-md font-medium transition-colors cursor-pointer"
+                >
+                  <LogOut className="h-4 w-4" /> Exit CEMS
+                </button>
+              </div>
 
             </motion.div>
           </div>

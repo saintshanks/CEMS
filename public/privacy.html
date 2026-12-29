@@ -70,6 +70,7 @@
       p, li { margin: 0 0 12px; }
       ul { padding-left: 22px; }
       a { color: #7d5d22; }
+      code { font-family: Consolas, "Courier New", monospace; font-size: 14px; }
       .notice {
         border: 1px solid var(--line);
         border-left: 3px solid var(--brass);
@@ -100,7 +101,7 @@
 
     <main>
       <h1>Privacy Policy</h1>
-      <p class="effective">Effective 11 December 2026</p>
+      <p class="effective">Effective 28 December 2026</p>
 
       <p>
         CEMS is a contract expiry, renewal and reporting application for desktop and mobile devices.
@@ -110,36 +111,102 @@
 
       <div class="notice">
         This release is local-first. CEMS does not operate an account system or a CEMS cloud service,
-        and the application does not send your contract register to us.
+        and the application does not send your contract register to us. The packaged desktop build is
+        configured with a Content-Security-Policy that blocks network connections.
       </div>
 
       <h2>Information stored by the application</h2>
       <p>CEMS stores the information you enter or import on your own device, including:</p>
       <ul>
-        <li>Contract records, vendor records and renewal dates.</li>
-        <li>Reminder thresholds, audit entries and application preferences.</li>
-        <li>Optional email/SMTP settings you configure for notifications.</li>
+        <li>Contract records, vendor records, renewal dates, notes, milestones and per-contract status history (<code>auditLogs</code>).</li>
+        <li>Document metadata that you add (name, optional size label and added date). CEMS has no file picker and does not open, copy, upload or store document files.</li>
+        <li>Reminder thresholds and reminder preferences (sender display email, default recipient email and app display name).</li>
+        <li>On Windows desktop, optionally, an app-lock PIN stored only as a salted PBKDF2-HMAC-SHA256 hash inside the encrypted vault.</li>
       </ul>
       <p>
-        This information is kept in the application's local storage on the device. Imported Excel
-        files are processed locally. CEMS does not upload the register to a CEMS server in this
-        release.
+        The global audit trail and system logs shown in the interface are session-only and are not
+        saved in the vault or included in exports; they reset when the app restarts or sample data is
+        restored. Only each contract's <code>auditLogs</code> persist with that contract (and are
+        included in JSON exports).
+      </p>
+      <p>
+        On the Windows desktop build, application data is kept in an encrypted vault file
+        (<code>cems-vault.json</code>) inside the application's user-data folder
+        (<code>%APPDATA%\CEMS</code> by default). Values are encrypted individually with Electron
+        <code>safeStorage</code> (Windows DPAPI), which ties decryption to the signed-in Windows user
+        account. If encryption is unavailable, CEMS fails closed and does not write plaintext app data;
+        changes stay in memory for that session only.
+      </p>
+      <p>
+        On upgrade from v1.0.0, legacy plaintext <code>localStorage</code> values are written to the
+        vault first and removed from active <code>localStorage</code> only after a successful vault
+        write. If that write fails, the legacy plaintext is left untouched and shown in memory only.
+        Legacy notification IndexedDB and dispatched-alert/SMTP-looking keys are deleted or scrubbed on
+        desktop. A structurally corrupt vault file is quarantined as
+        <code>cems-vault.json.corrupt-&lt;timestamp&gt;</code> and CEMS starts empty with app lock off;
+        migration is not a forensic secure erase, and Chromium profile files may retain browser-managed
+        data until compaction or deletion of the app-data folder.
+      </p>
+      <p>
+        CEMS does not collect SMTP passwords or email-server credentials in this release. The web and
+        mobile builds use browser or WebView <code>localStorage</code>, which is not encrypted by CEMS
+        and is not protected by the Windows vault or desktop app lock; protect those devices and
+        browser profiles accordingly. Imported spreadsheets are processed locally with size/row/cell
+        limits.
+      </p>
+
+      <h2>App lock</h2>
+      <p>
+        The optional desktop app lock requires a 4&ndash;12 digit PIN. CEMS stores only a random salt and
+        a PBKDF2-HMAC-SHA256 hash inside the encrypted vault, never the PIN itself. The PIN is not sent
+        anywhere and there is no recovery service or backdoor. If you forget the PIN, local data cannot
+        be opened through the app and must be reset by closing CEMS and deleting
+        <code>%APPDATA%\CEMS</code> (or at minimum <code>cems-vault.json</code>), or uninstalling. A
+        damaged lock entry inside a readable vault fails closed and requires that reset. A structurally
+        corrupt vault file is quarantined and the app starts empty with lock off.
+      </p>
+      <p>
+        App lock is a casual-access UI gate, not disk encryption or a cryptographic boundary. The PIN
+        is not a cryptographic key protecting the vault independently of DPAPI. Anyone or any process
+        with file-write access as your Windows user can call the same APIs, delete or replace the
+        reserved lock entry, or roll back <code>cems-vault.json</code> to an earlier copy with a
+        different or absent PIN. Failed-attempt cooldowns are held in memory and reset on restart. Use
+        Windows account security, full-disk encryption and least-privilege accounts.
       </p>
 
       <h2>Notifications</h2>
       <p>
-        CEMS asks for notification access the first time it runs. If you allow access, the application
-        may show a launch summary and renewal or expiry reminders. Notifications are generated on the
-        device. If you decline, reminders remain visible inside the application and you can enable
-        notifications later in Settings or in your device settings.
+        CEMS can show on-device notifications if notification access is allowed. On first run it may
+        prompt you; choosing not to allow does not prevent using the reminder queue, and you can allow
+        notifications later in Settings. If allowed, CEMS may show a launch summary (once per app
+        session) and expiry reminders generated from active thresholds and expiry dates. Notifications
+        only run while CEMS is open or on its next launch; there is no background service. Desktop
+        sent-alert deduplication is memory-only and resets on restart, so a contract still inside an
+        active threshold may notify again. If you deny permission, reminders remain visible inside the
+        application and drafts can be copied manually.
       </p>
 
-      <h2>Files and email</h2>
+      <h2>Files, reminders and email</h2>
       <p>
-        CEMS only reads files that you choose to import. Optional email/SMTP settings remain on your
-        device. This release does not send your contract register to CEMS or to third-party analytics
-        services. Messages shown in the delivery log are generated by the application and do not
-        represent a CEMS-operated email service.
+        CEMS only reads spreadsheet files (<code>.xlsx</code> and <code>.csv</code>) that you choose to
+        import; legacy <code>.xls</code> files are rejected and imports are capped at 5 MB, 5,000 data
+        rows, 50 columns, 1,000-character cells and 120-character headers. Sample templates are
+        generated locally. Document records are metadata text only &mdash; CEMS has no file picker and
+        never copies, uploads, downloads or stores document files. CEMS does not send email: the
+        Reminders page prepares plain-text reminder drafts that you can copy into your own email client.
+        No SMTP connection is made and no SMTP credentials are requested, stored or transmitted. CEMS
+        does not send your contract register to CEMS or to third-party analytics services.
+      </p>
+
+      <h2>Exports and files you control</h2>
+      <p>
+        <strong>Settings &gt; Export data</strong> creates a plaintext JSON snapshot containing full
+        contract records (including notes, milestones, document metadata and per-contract audit logs),
+        reminder thresholds and reminder preferences. It does not contain your PIN/hash, lock
+        configuration, SMTP credentials or actual document files. Exports are limited to 128 MB on
+        desktop, are not encrypted by CEMS, and can be saved anywhere you choose; protect them
+        separately. CSV exports and printed/PDF reports are also plaintext. CEMS has no automatic
+        backup, cloud sync or import/restore of exported JSON.
       </p>
 
       <h2>Analytics, advertising and tracking</h2>
@@ -150,16 +217,39 @@
 
       <h2>Retention and deletion</h2>
       <p>
-        Your records remain on the device until you delete them, clear the application's data, or
-        uninstall the application. Uninstalling CEMS removes locally stored application data, subject
-        to your operating system's backup behaviour. Export any records you need before uninstalling.
+        Your records remain on the device until you delete them or uninstall/reset the application. On
+        a <strong>normal uninstall</strong>, the Windows uninstaller is configured to delete
+        <code>%APPDATA%\CEMS</code> including the encrypted vault and Chromium profile files. During an
+        update installation, app-data deletion is skipped. Exported files you saved elsewhere are not
+        removed by the uninstaller. The portable executable has no uninstaller; delete the
+        <code>.exe</code> and manually delete <code>%APPDATA%\CEMS</code> while CEMS is closed. Export
+        any records you need before uninstalling; exports cannot be imported back by CEMS 1.0.1.
+        Browser and mobile builds retain data until you clear the site/app storage or uninstall the
+        app.
       </p>
 
-      <h2>Security</h2>
+      <h2>Security and limitations</h2>
       <p>
-        Contract data is stored locally and protected by your device's operating system and account
-        security. You are responsible for restricting access to the device and for safeguarding any
-        backups or exported reports. Avoid configuring SMTP credentials on a shared device.
+        On Windows desktop, the vault protects stored application data at rest against other Windows
+        users and offline copying of <code>cems-vault.json</code>. It does not protect against malware
+        or another process running as your Windows user while you are logged in, nor against
+        same-user deletion or rollback of the vault/lock entry. The optional app lock is an
+        application-level UI gate, not a replacement for Windows account security. Use a strong Windows
+        account, full-disk encryption such as BitLocker, and your organization's endpoint protection.
+        You are responsible for safeguarding exports, backups, reports, clipboard contents and printed
+        copies. No code-signing certificate is configured in this release, so Windows may show a
+        SmartScreen warning for the unsigned installer and portable executable; verify the published
+        SHA-256 checksum before running it. No release is &ldquo;fully secure&rdquo;.
+      </p>
+
+      <h2>Third-party components and licences</h2>
+      <p>
+        CEMS uses bundled open-source components, including React, Vite, Tailwind CSS, Motion, Lucide
+        icons, Geist fonts, Electron, Capacitor, <code>read-excel-file</code>,
+        <code>write-excel-file</code> and <code>fflate</code>. See
+        <code>public/third-party-notices.txt</code> in the repository and
+        <code>THIRD-PARTY-NOTICES.txt</code> beside the installed app for notices and licences. The
+        vulnerable SheetJS <code>xlsx</code> dependency was removed in 1.0.1.
       </p>
 
       <h2>Children</h2>
@@ -175,13 +265,15 @@
       <p>
         We may update this policy when the application changes. The effective date at the top of this
         page identifies the current version. Material changes will be reflected in the application's
-        store listing or release notes.
+        release notes or store listing.
       </p>
 
       <h2>Contact</h2>
       <p>
-        Privacy questions can be sent to
-        <a href="mailto:privacy@cems.example">privacy@cems.example</a>.
+        Privacy questions can be raised through the public repository issue tracker at
+        <a href="https://github.com/saintshanks/CEMS/issues">github.com/saintshanks/CEMS/issues</a>.
+        Do not include confidential contract data, PINs, secrets or exported register contents in a
+        public issue.
       </p>
     </main>
 

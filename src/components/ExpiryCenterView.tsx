@@ -1,9 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  AlertTriangle, Clock, ShieldAlert, CheckCircle, 
-  ChevronDown, Calendar, Search, 
-  SlidersHorizontal, MailWarning, Eye 
+import {
+  AlertTriangle, Clock, ShieldAlert, CheckCircle,
+  ChevronDown, Calendar, Search,
+  SlidersHorizontal, Copy, Check, Eye
 } from 'lucide-react';
 import { Contract } from '../types';
 import { calculateDaysRemaining } from '../utils/dateUtils';
@@ -11,12 +11,14 @@ import { calculateDaysRemaining } from '../utils/dateUtils';
 interface ExpiryCenterViewProps {
   contracts: Contract[];
   onNavigate: (page: string, selectedContractId?: string) => void;
-  onTriggerEmail?: (recipient: string, subject: string, contractId: string, contractTitle: string) => void;
+  onPrepareReminder: (contract: Contract) => Promise<boolean>;
 }
 
-export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail }: ExpiryCenterViewProps) {
+export default function ExpiryCenterView({ contracts, onNavigate, onPrepareReminder }: ExpiryCenterViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('all');
+  const [preparingId, setPreparingId] = useState<string | null>(null);
+  const [reminderFeedback, setReminderFeedback] = useState<{ id: string; ok: boolean } | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<{ [key: string]: boolean }>({
     expired: true,
     expiresToday: true,
@@ -49,11 +51,11 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
 
     contracts.forEach(contract => {
       // Apply filters
-      const matchesSearch = 
+      const matchesSearch =
         contract.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
         contract.referenceNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
         contract.vendorName.toLowerCase().includes(searchTerm.toLowerCase());
-      
+
       const matchesDept = departmentFilter === 'all' || contract.department === departmentFilter;
 
       if (matchesSearch && matchesDept) {
@@ -146,26 +148,29 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
     }
   ];
 
-  // Manual fast trigger simulated alert
-  const handlePingReminder = (contract: Contract) => {
-    if (onTriggerEmail) {
-      const defaultMail = `${contract.vendorName.toLowerCase().replace(/\s+/g, '')}@cems-partner.example`;
-      const subject = `Contract expiry alert: ${contract.referenceNumber} (${contract.title})`;
-      onTriggerEmail(defaultMail, subject, contract.id, contract.title);
-      alert(`Automated outbox reminder queued successfully!\nDispatched to: ${defaultMail}\nSubject: ${subject}`);
-    } else {
-      alert(`Reminder triggered internally for: ${contract.title}`);
+  // Copies a plain-text draft to the clipboard. CEMS does not send email.
+  const handleCopyReminder = async (contract: Contract) => {
+    if (preparingId) return;
+    setPreparingId(contract.id);
+    setReminderFeedback(null);
+    try {
+      const ok = await onPrepareReminder(contract);
+      setReminderFeedback({ id: contract.id, ok });
+    } catch {
+      setReminderFeedback({ id: contract.id, ok: false });
+    } finally {
+      setPreparingId(null);
     }
   };
 
   return (
     <div id="expiry-center-view" className="space-y-5 text-[#0a2a3c]">
-      
+
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-[26px] font-semibold tracking-[-0.02em] leading-tight">Expiry center</h1>
-          <p className="mt-1.5 text-[15px] text-[#8a887d]">Contracts grouped by time remaining.</p>
+          <p className="mt-1.5 text-[15px] text-[#8a887d]">Contracts grouped by time remaining. Copy a plain-text reminder draft for items due within 30 days.</p>
         </div>
         <p className="text-[14px] text-[#8a887d] tabular-nums">
           {new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
@@ -176,8 +181,8 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
       <div className="bg-white p-3 rounded-lg border border-[#e3dfd4] flex flex-col sm:flex-row gap-2.5 items-center justify-between">
         <div className="relative w-full sm:flex-1">
           <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#8a887d]" />
-          <input 
-            type="text" 
+          <input
+            type="text"
             placeholder="Filter by title, reference, or partner…"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
@@ -186,7 +191,7 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
         </div>
 
         <div className="relative w-full sm:w-56">
-          <select 
+          <select
             value={departmentFilter}
             onChange={(e) => setDepartmentFilter(e.target.value)}
             className="h-10 pl-3 pr-8 bg-[#f2f0e9] border border-[#e3dfd4] rounded-md text-[14.5px] w-full focus:outline-hidden appearance-none text-[#0a2a3c] cursor-pointer"
@@ -207,12 +212,12 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
           const hasItems = group.items.length > 0;
 
           return (
-            <div 
-              key={group.id} 
+            <div
+              key={group.id}
               className="rounded-lg border border-[#e3dfd4] bg-white overflow-hidden"
             >
               {/* Group header */}
-              <button 
+              <button
                 onClick={() => toggleGroup(group.id)}
                 className="w-full px-4 py-2.5 flex items-center justify-between gap-3 transition-colors text-left hover:bg-[#f7f5ef]/70 cursor-pointer"
               >
@@ -230,7 +235,7 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
               {/* Group content */}
               <AnimatePresence initial={false}>
                 {isExpanded && (
-                  <motion.div 
+                  <motion.div
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: 'auto', opacity: 1 }}
                     exit={{ height: 0, opacity: 0 }}
@@ -240,8 +245,8 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
                     {hasItems ? (
                       <div className="divide-y divide-[#e3dfd4]/70">
                         {group.items.map((contract) => (
-                          <div 
-                            key={contract.id} 
+                          <div
+                            key={contract.id}
                             className="px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-[#f7f5ef]/50 transition-colors"
                           >
                             <div className="min-w-0 space-y-1">
@@ -258,7 +263,7 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
                                 <span>Start <span className="tabular-nums text-[#0a2a3c]/70">{contract.startDate}</span></span>
                                 <span>Expiry <span className="tabular-nums text-[#0a2a3c]/70">{contract.endDate}</span></span>
                                 {contract.managerEmail && (
-                                  <span className="truncate">Alert to <span className="font-mono text-[#0a2a3c]/70">{contract.managerEmail}</span></span>
+                                  <span className="truncate">Reminder contact <span className="font-mono text-[#0a2a3c]/70">{contract.managerEmail}</span></span>
                                 )}
                               </div>
                             </div>
@@ -278,21 +283,38 @@ export default function ExpiryCenterView({ contracts, onNavigate, onTriggerEmail
                                     : `${contract.daysRemaining} days left`}
                               </span>
 
-                              <div className="flex items-center gap-1.5">
-                                <button 
-                                  onClick={() => onNavigate('ContractDetails', contract.id)}
-                                  className="h-9 px-2.5 bg-white border border-[#e3dfd4] text-[#0a2a3c] text-[14px] font-medium rounded-md hover:bg-[#f2f0e9] transition-colors flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Eye className="h-3 w-3 text-[#8a887d]" /> Open
-                                </button>
-                                
-                                {contract.daysRemaining <= 30 && (
-                                  <button 
-                                    onClick={() => handlePingReminder(contract)}
-                                    className="h-9 px-2.5 bg-[#0a2a3c] text-white text-[14px] font-medium rounded-md hover:bg-[#061b26] transition-colors flex items-center gap-1 cursor-pointer"
+                              <div className="flex flex-col items-end gap-1">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => onNavigate('ContractDetails', contract.id)}
+                                    className="h-9 px-2.5 bg-white border border-[#e3dfd4] text-[#0a2a3c] text-[14px] font-medium rounded-md hover:bg-[#f2f0e9] transition-colors flex items-center gap-1 cursor-pointer"
                                   >
-                                    <MailWarning className="h-3 w-3 text-[#c5a059]" /> Send reminder
+                                    <Eye className="h-3 w-3 text-[#8a887d]" /> Open
                                   </button>
+
+                                  {contract.daysRemaining <= 30 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopyReminder(contract)}
+                                      disabled={preparingId === contract.id}
+                                      title="Copy a plain-text reminder draft to the clipboard. CEMS does not send email."
+                                      className="h-9 px-2.5 bg-[#0a2a3c] text-white text-[14px] font-medium rounded-md hover:bg-[#061b26] transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                    >
+                                      <Copy className="h-3 w-3 text-[#c5a059]" />
+                                      {preparingId === contract.id ? 'Copying…' : 'Copy reminder'}
+                                    </button>
+                                  )}
+                                </div>
+                                {reminderFeedback?.id === contract.id && (
+                                  <span className={`inline-flex items-center gap-1 text-[12.5px] ${reminderFeedback.ok ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                    {reminderFeedback.ok ? (
+                                      <>
+                                        <Check className="h-3 w-3" /> Draft copied — paste into your email client
+                                      </>
+                                    ) : (
+                                      'Could not copy — open Reminders to copy manually'
+                                    )}
+                                  </span>
                                 )}
                               </div>
                             </div>

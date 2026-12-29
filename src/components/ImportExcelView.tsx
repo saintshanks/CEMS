@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo } from 'react';
-import * as XLSX from 'xlsx';
+import readXlsxFile, { type Sheet } from 'read-excel-file/browser';
 import {
   Upload, CheckCircle2, AlertTriangle,
   ArrowRight, Download, FileSpreadsheet
@@ -16,6 +16,12 @@ import {
   buildSampleExcelRows,
   downloadSampleXlsx
 } from '../utils/excelTemplateHelper';
+import {
+  IMPORT_LIMITS,
+  validateAndNormalizeHeaders,
+  validateImportFile,
+  validateMatrixLimits
+} from '../utils/importLimits';
 
 interface ImportExcelViewProps {
   onImportCompleted: (newContracts: Contract[], fileName: string) => void;
@@ -124,7 +130,14 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
   const [emailMapping, setEmailMapping] = useState('Manager_Email');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const workbookRef = useRef<XLSX.WorkBook | null>(null);
+  const workbookRef = useRef<Sheet[] | null>(null);
+
+  interface ExtractedTable {
+    ok: boolean;
+    headers: string[];
+    rows: Record<string, string>[];
+    error: string | null;
+  }
 
   const autoMatchHeaders = (headers: string[]) => {
     const findBestMatch = (keys: string[], fallbackEmpty = false): string => {
@@ -155,24 +168,17 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
     autoMatchHeaders(headers);
   };
 
-  const extractWorksheetData = (wb: XLSX.WorkBook, sheetName: string) => {
-    const sheet = wb.Sheets[sheetName];
-    if (!sheet) return null;
-
-    const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-      header: 1,
-      defval: '',
-      raw: true
-    });
+  const extractTableFromMatrix = (matrix: unknown[][], label: string): ExtractedTable | null => {
+    const limitError = validateMatrixLimits(matrix, label);
+    if (limitError) return { ok: false, headers: [], rows: [], error: limitError };
 
     if (!matrix || matrix.length < 2) {
       return null;
     }
 
-    const headerRow = (matrix[0] || []).map((cell, idx) => {
-      const str = String(cell ?? '').trim();
-      return str || `Column_${idx + 1}`;
-    });
+    const normalized = validateAndNormalizeHeaders(matrix[0] || []);
+    if (normalized.error) return { ok: false, headers: [], rows: [], error: normalized.error };
+    const headerRow = normalized.headers;
 
     const rows: Record<string, string>[] = [];
     for (let i = 1; i < matrix.length; i++) {
@@ -192,7 +198,11 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
       rows.push(rowObj);
     }
 
-    return { headers: headerRow, rows };
+    return { ok: true, headers: headerRow, rows, error: null };
+  };
+
+  const extractWorksheetData = (sheet: Sheet): ExtractedTable | null => {
+    return extractTableFromMatrix(sheet.data, `Worksheet "${sheet.sheet}"`);
   };
 
   const handleDrag = (e: React.DragEvent) => {
@@ -224,98 +234,98 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
     setImportStep('mapping');
   };
 
-  const handleSpreadsheetFile = (file: File) => {
+  const handleSpreadsheetFile = async (file: File) => {
     setUploadError(null);
     setFileName(file.name);
-    setUploadProgress(15);
     setDragActive(false);
+    setUploadProgress(15);
+    workbookRef.current = null;
+
+    const fileError = validateImportFile(file.name, file.size);
+    if (fileError) {
+      setUploadError(fileError);
+      setUploadProgress(null);
+      return;
+    }
 
     const lower = file.name.toLowerCase();
-    if (lower.endsWith('.csv')) {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        try {
-          const text = String(e.target?.result || '');
-          const lines = parseCSV(text);
-          if (lines.length < 2) {
-            setUploadError('The uploaded CSV file is empty or contains no contract rows.');
-            setUploadProgress(null);
-            return;
-          }
-          const headers = lines[0].map((h, i) => h || `Column_${i + 1}`);
-          const rows: Record<string, string>[] = [];
-          for (let i = 1; i < lines.length; i++) {
-            const line = lines[i];
-            if (line.length === 0 || (line.length === 1 && line[0] === '')) continue;
-            const rowObj: Record<string, string> = {};
-            headers.forEach((h, idx) => {
-              rowObj[h] = line[idx] || '';
-            });
-            rows.push(rowObj);
-          }
-          if (rows.length === 0) {
-            setUploadError('No non-empty contract rows found in the CSV file.');
-            setUploadProgress(null);
-            return;
-          }
-          workbookRef.current = null;
-          setSheetNames(['CSV']);
-          setSelectedSheet('CSV');
-          setUploadProgress(100);
-          applyExtractedTable(headers, rows);
-          setTimeout(() => setImportStep('mapping'), 220);
-        } catch {
-          setUploadError('Failed to parse CSV file. Ensure it is valid UTF-8 comma-separated text.');
+    try {
+      if (lower.endsWith('.csv')) {
+        const text = await file.text();
+        const lines = parseCSV(text);
+        if (lines.length < 2) {
+          setUploadError('The uploaded CSV file is empty or contains no contract rows.');
           setUploadProgress(null);
+          return;
         }
-      };
-      reader.readAsText(file);
-      return;
-    }
-
-    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        try {
-          const data = e.target?.result;
-          const workbook = XLSX.read(data, { type: 'array', cellDates: true });
-          if (!workbook.SheetNames.length) {
-            setUploadError('The uploaded Excel workbook has no worksheets.');
-            setUploadProgress(null);
-            return;
-          }
-          workbookRef.current = workbook;
-          setSheetNames(workbook.SheetNames);
-          const firstSheet = workbook.SheetNames[0];
-          setSelectedSheet(firstSheet);
-
-          const extracted = extractWorksheetData(workbook, firstSheet);
-          if (!extracted || extracted.rows.length === 0) {
-            setUploadError(`Worksheet "${firstSheet}" does not contain header + data rows.`);
-            setUploadProgress(null);
-            return;
-          }
-
-          setUploadProgress(100);
-          applyExtractedTable(extracted.headers, extracted.rows);
-          setTimeout(() => setImportStep('mapping'), 220);
-        } catch {
-          setUploadError('Could not read Excel workbook. Ensure the file is a valid .xlsx or .xls spreadsheet.');
+        const extracted = extractTableFromMatrix(lines, 'CSV file');
+        if (extracted && !extracted.ok) {
+          setUploadError(extracted.error || 'The CSV file exceeds the import limits.');
           setUploadProgress(null);
+          return;
         }
-      };
-      reader.readAsArrayBuffer(file);
-      return;
-    }
+        if (!extracted || extracted.rows.length === 0) {
+          setUploadError('No non-empty contract rows found in the CSV file.');
+          setUploadProgress(null);
+          return;
+        }
+        setSheetNames(['CSV']);
+        setSelectedSheet('CSV');
+        setUploadProgress(100);
+        applyExtractedTable(extracted.headers, extracted.rows);
+        setTimeout(() => setImportStep('mapping'), 220);
+        return;
+      }
 
-    setUploadError('Unsupported file extension. Please upload an .xlsx, .xls, or .csv contract spreadsheet.');
-    setUploadProgress(null);
+      const buffer = await file.arrayBuffer();
+      // worker: false avoids blob workers under the strict packaged CSP.
+      const sheets = await readXlsxFile(buffer, { worker: false });
+      if (!sheets.length) {
+        setUploadError('The uploaded Excel workbook has no worksheets.');
+        setUploadProgress(null);
+        return;
+      }
+
+      workbookRef.current = sheets;
+      setSheetNames(sheets.map(s => s.sheet));
+      const firstSheet = sheets[0];
+      setSelectedSheet(firstSheet.sheet);
+
+      const extracted = extractWorksheetData(firstSheet);
+      if (extracted && !extracted.ok) {
+        setUploadError(extracted.error || 'The worksheet exceeds the import limits.');
+        setUploadProgress(null);
+        return;
+      }
+      if (!extracted || extracted.rows.length === 0) {
+        setUploadError(`Worksheet "${firstSheet.sheet}" does not contain header + data rows.`);
+        setUploadProgress(null);
+        return;
+      }
+
+      setUploadProgress(100);
+      applyExtractedTable(extracted.headers, extracted.rows);
+      setTimeout(() => setImportStep('mapping'), 220);
+    } catch {
+      setUploadError(
+        lower.endsWith('.xlsx')
+          ? 'Could not read Excel workbook. Ensure it is a valid .xlsx file and within the import limits.'
+          : 'Failed to parse CSV file. Ensure it is valid UTF-8 comma-separated text within the import limits.'
+      );
+      setUploadProgress(null);
+    }
   };
 
   const handleSheetChange = (sheetName: string) => {
     setSelectedSheet(sheetName);
     if (!workbookRef.current) return;
-    const extracted = extractWorksheetData(workbookRef.current, sheetName);
+    const sheet = workbookRef.current.find(s => s.sheet === sheetName);
+    if (!sheet) return;
+    const extracted = extractWorksheetData(sheet);
+    if (extracted && !extracted.ok) {
+      setUploadError(extracted.error || 'The worksheet exceeds the import limits.');
+      return;
+    }
     if (extracted && extracted.rows.length > 0) {
       setUploadError(null);
       applyExtractedTable(extracted.headers, extracted.rows);
@@ -445,7 +455,7 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
         managerEmail: r.managerEmail || undefined,
         status: r.computedStatus,
         category: `${r.department} Agreement`,
-        description: `${r.title} evaluated and imported from "${fileName || 'spreadsheet.xlsx'}". Automated expiry monitoring active.`,
+        description: `${r.title} evaluated and imported from "${fileName || 'spreadsheet.xlsx'}". Expiry tracking and local reminder checkpoints active.`,
         riskLevel,
         reminderSchedule: buildReminderSchedule(r.endDate, today),
         documents: [],
@@ -464,7 +474,7 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
             date: today,
             action: 'Excel File Evaluated & Imported',
             operator: 'Authorized Operator',
-            details: `Expiry date ${r.endDate} verified; reminder checkpoints (30/15/7/3/1d) armed.`
+            details: `Expiry date ${r.endDate} verified; local reminder checkpoints (30/15/7/3/1d) prepared.`
           }
         ]
       };
@@ -481,7 +491,7 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-[26px] font-semibold tracking-[-0.02em] leading-tight text-[#0a2a3c]">Import contracts</h1>
-          <p className="text-[14.5px] text-[#8a887d] mt-1">Upload an Excel or CSV file to evaluate expiry dates and arm reminders.</p>
+          <p className="text-[14.5px] text-[#8a887d] mt-1">Upload an .xlsx or .csv file to evaluate expiry dates and set up reminder checkpoints.</p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -492,7 +502,14 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
             <FileSpreadsheet className="h-3.5 w-3.5 text-[#8a887d]" /> Template
           </button>
           <button
-            onClick={() => downloadSampleXlsx()}
+            onClick={async () => {
+              try {
+                await downloadSampleXlsx();
+                setUploadError(null);
+              } catch {
+                setUploadError('Could not create the sample workbook. Use the .csv template instead.');
+              }
+            }}
             className="h-10 px-3 bg-[#0a2a3c] hover:bg-[#0a2a3c]/90 text-white text-[14.5px] font-medium rounded-md flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" /> Sample file
@@ -548,7 +565,10 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
 
             <p className="mt-4 text-[15.5px] font-medium text-[#0a2a3c]">Drop a spreadsheet here</p>
             <p className="mt-1 text-[14px] text-[#8a887d]">
-              .xlsx, .xls or .csv with the template columns
+              .xlsx or .csv with the template columns
+            </p>
+            <p className="mt-1 text-[13.5px] text-[#8a887d]">
+              Max {IMPORT_LIMITS.maxFileBytes / (1024 * 1024)} MB &middot; {IMPORT_LIMITS.maxRows.toLocaleString()} rows &middot; {IMPORT_LIMITS.maxColumns} columns. Legacy .xls files must be saved as .xlsx or .csv first.
             </p>
 
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
@@ -557,7 +577,7 @@ export default function ImportExcelView({ onImportCompleted, onNavigate }: Impor
                 ref={fileInputRef}
                 onChange={handleFileInput}
                 className="hidden"
-                accept=".xlsx,.xls,.csv"
+                accept=".xlsx,.csv"
               />
               <button
                 onClick={() => fileInputRef.current?.click()}

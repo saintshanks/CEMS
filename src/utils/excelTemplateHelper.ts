@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import writeXlsxFile, { type Row } from 'write-excel-file/browser';
 import { addDaysToDateStr, getTodayDateStr } from './dateUtils';
 
 export interface SampleExcelRow {
@@ -17,14 +17,14 @@ export const EXCEL_TEMPLATE_COLUMNS = [
     required: true,
     format: 'Text / Code',
     example: 'CEMS/DRIL-4192',
-    description: 'Unique contract identification code used to prevent duplicates and track audit logs.'
+    description: 'Contract identification code shown in the register. Duplicate references are allowed; check your source data if they should be unique.'
   },
   {
     column: 'Contract_Title',
     required: true,
     format: 'Text',
     example: 'Drilling Rig Services - Qadirpur',
-    description: 'Clear descriptive title shown in dashboard tables, email subjects, and computer notifications.'
+    description: 'Clear descriptive title shown in dashboard tables, reminder drafts, and desktop notifications.'
   },
   {
     column: 'Contractor_Partner',
@@ -52,14 +52,14 @@ export const EXCEL_TEMPLATE_COLUMNS = [
     required: true,
     format: 'YYYY-MM-DD',
     example: '2026-07-21',
-    description: 'Contract end date. Automatically schedules 30, 15, 7, 3, 1-day, and Expiry Day alerts.'
+    description: 'Contract end date. Creates local 30, 15, 7, 3, 1-day and expiry-day reminder checkpoints.'
   },
   {
     column: 'Manager_Email',
     required: false,
     format: 'Email Address',
     example: 'ops.manager@cems.example',
-    description: 'Responsible owner email address that receives automated pre-expiry email warnings.'
+    description: 'Responsible owner email address used as the default recipient for prepared reminder drafts.'
   }
 ] as const;
 
@@ -113,26 +113,41 @@ export function buildSampleExcelRows(todayStr: string = getTodayDateStr()): Samp
   ];
 }
 
-export function downloadSampleXlsx(): void {
+export async function downloadSampleXlsx(): Promise<void> {
   const rows = buildSampleExcelRows();
-  const worksheet = XLSX.utils.json_to_sheet(rows, {
-    header: EXCEL_TEMPLATE_COLUMNS.map(c => c.column)
-  });
+  const headerRow: Row = EXCEL_TEMPLATE_COLUMNS.map(col => ({
+    value: col.column,
+    fontWeight: 'bold',
+    textColor: '#FFFFFF',
+    backgroundColor: '#0A2A3C',
+    align: 'center'
+  }));
 
-  // Set readable column widths for Excel
-  worksheet['!cols'] = [
-    { wch: 24 },
-    { wch: 42 },
-    { wch: 30 },
-    { wch: 24 },
-    { wch: 14 },
-    { wch: 14 },
-    { wch: 28 }
-  ];
+  const dataRows: Row[] = rows.map(row =>
+    EXCEL_TEMPLATE_COLUMNS.map(col => ({
+      value: row[col.column as keyof SampleExcelRow] ?? '',
+      type: String
+    }))
+  );
 
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Expiry_Tracking');
-  XLSX.writeFile(workbook, 'CEMS_Contract_Expiry_Template.xlsx');
+  // worker: false avoids blob workers under the strict packaged CSP.
+  await writeXlsxFile(
+    [headerRow, ...dataRows],
+    {
+      sheet: 'Expiry_Tracking',
+      stickyRowsCount: 1,
+      columns: [
+        { width: 24 },
+        { width: 42 },
+        { width: 30 },
+        { width: 24 },
+        { width: 14 },
+        { width: 14 },
+        { width: 28 }
+      ]
+    },
+    { worker: false }
+  ).toFile('CEMS_Contract_Expiry_Template.xlsx');
 }
 
 export function downloadSampleCsv(): void {

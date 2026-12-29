@@ -1,5 +1,6 @@
 import { Contract } from '../types';
 import { calculateDaysRemaining, getTodayDateStr } from './dateUtils';
+import { getDesktopBridge, isDesktopRuntime } from './desktopBridge';
 
 export type ComputerNotificationPermission = 'granted' | 'denied' | 'default' | 'unsupported';
 
@@ -24,13 +25,52 @@ export interface FiredComputerAlert {
   urgencyLabel: string;
 }
 
+/**
+ * On the Windows desktop build, dispatched-alert state is kept in memory only:
+ * writing it to localStorage (contract ids + expiry dates) or IndexedDB would
+ * persist contract metadata in plaintext, which this release removes.
+ */
+const desktopSentAlertsCache: Record<string, string> = {};
+
+function isDesktop(): boolean {
+  return isDesktopRuntime();
+}
+
 export function isNotificationSupported(): boolean {
+  if (isDesktop()) return true;
   return typeof window !== 'undefined' && 'Notification' in window;
 }
 
 export function getComputerNotificationPermission(): ComputerNotificationPermission {
+  if (isDesktop()) {
+    if (typeof Notification !== 'undefined' && typeof Notification.permission === 'string') {
+      return Notification.permission as ComputerNotificationPermission;
+    }
+    return 'default';
+  }
   if (!isNotificationSupported()) return 'unsupported';
   return Notification.permission as ComputerNotificationPermission;
+}
+
+/**
+ * Resolves the *real* permission state. On desktop the main process owns the
+ * authoritative permission flag via the preload bridge; renderer-local
+ * permission is only a fallback.
+ */
+async function hasNotificationPermission(): Promise<boolean> {
+  const bridge = getDesktopBridge();
+  if (bridge?.isDesktop) {
+    if (typeof bridge.getNotificationPermission === 'function') {
+      try {
+        const permission = await bridge.getNotificationPermission();
+        return permission === 'granted';
+      } catch {
+        // Fall through to renderer permission when the bridge call fails.
+      }
+    }
+    return getComputerNotificationPermission() === 'granted';
+  }
+  return getComputerNotificationPermission() === 'granted';
 }
 
 function openNotificationsDB(): Promise<IDBDatabase | null> {
@@ -74,6 +114,12 @@ export async function registerNotificationServiceWorker(): Promise<{
   registration: ServiceWorkerRegistration | null;
   periodicSyncRegistered: boolean;
 }> {
+  // Desktop (Electron) uses native notifications via the preload bridge. There
+  // is no service worker and no web push/periodic sync in this runtime.
+  if (isDesktop()) {
+    return { registration: null, periodicSyncRegistered: false };
+  }
+
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return { registration: null, periodicSyncRegistered: false };
   }
@@ -116,6 +162,9 @@ export async function syncContractsToBackgroundWorker(
   thresholds: number[] = [30, 15, 7, 3, 1, 0],
   checkNow: boolean = false
 ): Promise<void> {
+  // Never write contract summaries to IndexedDB/service worker on desktop.
+  if (isDesktop()) return;
+
   const minimalContracts = contracts.map(c => ({
     id: c.id,
     referenceNumber: c.referenceNumber,
@@ -149,6 +198,23 @@ export async function syncContractsToBackgroundWorker(
 }
 
 export async function requestComputerNotificationPermission(): Promise<ComputerNotificationPermission> {
+  const bridge = getDesktopBridge();
+  if (bridge?.isDesktop) {
+    try {
+      const granted =
+        typeof bridge.requestNotificationPermission === 'function'
+          ? await bridge.requestNotificationPermission()
+          : false;
+      if (!granted) return 'denied';
+      if (typeof bridge.getNotificationPermission === 'function') {
+        return await bridge.getNotificationPermission();
+      }
+      return 'granted';
+    } catch {
+      return 'denied';
+    }
+  }
+
   if (!isNotificationSupported()) return 'unsupported';
   try {
     const result = await Notification.requestPermission();
@@ -162,6 +228,7 @@ export async function requestComputerNotificationPermission(): Promise<ComputerN
 }
 
 function getSentAlertsCache(): Record<string, string> {
+  if (isDesktop()) return { ...desktopSentAlertsCache };
   try {
     const raw = localStorage.getItem(LOCAL_SENT_KEY);
     return raw ? JSON.parse(raw) : {};
@@ -171,6 +238,10 @@ function getSentAlertsCache(): Record<string, string> {
 }
 
 function markAlertSentCache(alertId: string): void {
+  if (isDesktop()) {
+    desktopSentAlertsCache[alertId] = new Date().toISOString();
+    return;
+  }
   try {
     const cache = getSentAlertsCache();
     cache[alertId] = new Date().toISOString();
@@ -181,6 +252,17 @@ function markAlertSentCache(alertId: string): void {
 }
 
 async function displayOSNotification(title: string, body: string, tag: string, requireInteraction: boolean, contractId?: string): Promise<boolean> {
+  const bridge = getDesktopBridge();
+  if (bridge?.isDesktop) {
+    if (typeof bridge.notify !== 'function') return false;
+    if (!(await hasNotificationPermission())) return false;
+    try {
+      return Boolean(await bridge.notify({ title, body }));
+    } catch {
+      return false;
+    }
+  }
+
   if (getComputerNotificationPermission() !== 'granted') return false;
 
   try {
@@ -220,7 +302,7 @@ export async function evaluateAndDispatchComputerNotifications(
   thresholds: number[] = [30, 15, 7, 3, 1, 0],
   forceEvenIfAlreadySentToday: boolean = false
 ): Promise<FiredComputerAlert[]> {
-  if (getComputerNotificationPermission() !== 'granted') {
+  if (!(await hasNotificationPermission())) {
     return [];
   }
 
@@ -282,25 +364,35 @@ export async function sendTestComputerNotification(): Promise<{ ok: boolean; mes
   if (!isNotificationSupported()) {
     return {
       ok: false,
-      message: 'This browser environment does not expose the Desktop Notification API.'
+      message: 'This environment does not expose desktop notifications.'
     };
   }
 
-  let perm = getComputerNotificationPermission();
-  if (perm === 'default') {
-    perm = await requestComputerNotificationPermission();
-  }
+  const desktop = isDesktop();
 
-  if (perm !== 'granted') {
-    return {
-      ok: false,
-      message: 'Notification permission is blocked or not granted. Allow notifications in your browser site settings to receive desktop alerts.'
-    };
+  if (desktop) {
+    if (!(await hasNotificationPermission())) {
+      return {
+        ok: false,
+        message: 'Notifications are turned off. Use “Allow alerts” first, then send a test alert.'
+      };
+    }
+  } else {
+    let perm = getComputerNotificationPermission();
+    if (perm === 'default') {
+      perm = await requestComputerNotificationPermission();
+    }
+    if (perm !== 'granted') {
+      return {
+        ok: false,
+        message: 'Notification permission is blocked or not granted. Allow notifications in your browser site settings to receive desktop alerts.'
+      };
+    }
   }
 
   const shown = await displayOSNotification(
-    'CEMS Computer Notifications Active',
-    'Desktop expiry monitoring is active. You will receive automatic computer alerts when contracts approach expiration, even when the app is minimized or closed.',
+    'CEMS desktop alerts are active',
+    'Expiry alerts will appear here when a contract reaches one of your reminder thresholds.',
     'cems-test-notification',
     false
   );
@@ -308,12 +400,16 @@ export async function sendTestComputerNotification(): Promise<{ ok: boolean; mes
   if (shown) {
     return {
       ok: true,
-      message: 'Test desktop notification dispatched to your computer.'
+      message: desktop
+        ? 'Test notification dispatched to your desktop.'
+        : 'Test desktop notification dispatched.'
     };
   }
 
   return {
     ok: false,
-    message: 'Could not dispatch OS notification in this embedded preview context. Open the app in a standalone tab or install it to receive native OS alerts.'
+    message: desktop
+      ? 'The test notification could not be shown. Check that notifications for CEMS are allowed in your operating system settings.'
+      : 'Could not display a desktop notification in this context. Open the app in a standalone tab or install it to receive desktop alerts.'
   };
 }

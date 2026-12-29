@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { Contract, ContractStatus, RiskLevel } from '../types';
 import { calculateDaysRemaining, getTodayDateStr, buildReminderSchedule } from '../utils/dateUtils';
+import { buildContractsCsv } from '../utils/dataExport';
 
 interface ContractsViewProps {
   contracts: Contract[];
@@ -251,21 +252,7 @@ export default function ContractsView({
   };
 
   const handleExportCSV = () => {
-    const headers = ['Ref Number', 'Title', 'Vendor', 'Department', 'Start Date', 'End Date', 'Days Remaining', 'Manager Email', 'Risk Level', 'Status'];
-    const rows = processedContracts.map(c => [
-      `"${(c.referenceNumber || '').replace(/"/g, '""')}"`,
-      `"${(c.title || '').replace(/"/g, '""')}"`,
-      `"${(c.vendorName || '').replace(/"/g, '""')}"`,
-      `"${(c.department || '').replace(/"/g, '""')}"`,
-      c.startDate,
-      c.endDate,
-      calculateDaysRemaining(c.endDate),
-      `"${(c.managerEmail || '').replace(/"/g, '""')}"`,
-      c.riskLevel,
-      c.status
-    ]);
-    
-    const csvContent = [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const csvContent = buildContractsCsv(processedContracts);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

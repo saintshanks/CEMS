@@ -89,26 +89,8 @@ export interface Vendor {
   address: string;
 }
 
-export interface EmailNotificationLog {
-  id: string;
-  date: string;
-  time?: string;
-  sender?: string;
-  recipient: string;
-  subject: string;
-  status: 'Sent' | 'Failed' | 'Queued';
-  contractId: string;
-  contractTitle: string;
-  retryCount: number;
-  errorMessage?: string;
-}
-
 export interface EmailConfig {
   senderEmail: string;
   recipientEmail: string;
-  smtpHost: string;
-  smtpPort: string;
-  encryption: 'SSL' | 'TLS' | 'None';
   appName: string;
-  smtpPassword?: string;
 }

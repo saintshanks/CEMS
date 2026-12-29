@@ -1,6 +1,6 @@
 {
   "name": "cems",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "CEMS — Contract Expiry Monitoring System",
@@ -16,11 +16,13 @@
   },
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev": "vite --port=3000 --host=127.0.0.1",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "node -e \"const fs=require('fs');for(const p of ['dist','release']){try{fs.rmSync(p,{recursive:true,force:true})}catch{}}\"",
     "lint": "tsc --noEmit",
+    "test:unit": "node --import tsx --test tests/unit/vault.test.cjs tests/unit/import-limits.test.mjs tests/unit/spreadsheet.test.mjs tests/unit/export-safety.test.mjs",
+    "test:e2e": "node tests/e2e/desktop-e2e.mjs",
     "icons": "node scripts/generate-icons.cjs",
     "desktop": "electron .",
     "build:win": "npm run build && electron-builder --win nsis portable",
@@ -41,8 +43,9 @@
     "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "read-excel-file": "^9.3.32",
     "vite": "^6.2.3",
-    "xlsx": "^0.18.5"
+    "write-excel-file": "^4.1.23"
   },
   "devDependencies": {
     "@capacitor/assets": "^4.0.0",
@@ -85,6 +88,16 @@
         "to": "LICENSE"
       }
     ],
+    "extraFiles": [
+      {
+        "from": "docs/USER-GUIDE.md",
+        "to": "README.md"
+      },
+      {
+        "from": "public/third-party-notices.txt",
+        "to": "THIRD-PARTY-NOTICES.txt"
+      }
+    ],
     "asar": true,
     "win": {
       "icon": "build/icon.ico",
@@ -116,7 +129,7 @@
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
       "include": "build/installer.nsh",
-      "deleteAppDataOnUninstall": false,
+      "deleteAppDataOnUninstall": true,
       "runAfterFinish": true
     },
     "portable": {

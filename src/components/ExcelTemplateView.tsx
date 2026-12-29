@@ -22,9 +22,13 @@ export default function ExcelTemplateView({ onNavigate }: ExcelTemplateViewProps
 
   const sampleRows = useMemo(() => buildSampleExcelRows(), []);
 
-  const handleDownloadXlsx = () => {
-    downloadSampleXlsx();
-    setDownloadNotice('Sample workbook CEMS_Contract_Expiry_Template.xlsx downloaded.');
+  const handleDownloadXlsx = async () => {
+    try {
+      await downloadSampleXlsx();
+      setDownloadNotice('Sample workbook CEMS_Contract_Expiry_Template.xlsx downloaded.');
+    } catch {
+      setDownloadNotice('Could not create the sample workbook. Try the .csv template instead.');
+    }
   };
 
   const handleDownloadCsv = () => {
@@ -88,7 +92,7 @@ export default function ExcelTemplateView({ onNavigate }: ExcelTemplateViewProps
           <div>
             <h2 className="text-[15.5px] font-semibold text-[#0a2a3c]">Template layout</h2>
             <p className="mt-0.5 text-[14.5px] text-[#8a887d]">
-              Row 1 must contain these exact column names. No pricing or budget columns are needed.
+              Row 1 must contain these exact column names. No pricing or budget columns are needed. Imports are limited to 5 MB, 5,000 rows, and 50 columns.
             </p>
           </div>
           <span className="shrink-0 text-[13.5px] text-[#8a887d]">7 columns &middot; ISO dates</span>
@@ -148,7 +152,7 @@ export default function ExcelTemplateView({ onNavigate }: ExcelTemplateViewProps
                 <BellRing className="h-3.5 w-3.5 text-[#8a887d]" /> Reminder checkpoints
               </div>
               <p className="mt-1.5 text-[14px] leading-relaxed text-[#8a887d]">
-                Each imported row is queued for alerts at 30, 15, 7, 3, and 1 day before expiry, plus expiry day itself.
+                Each imported row tracks reminder checkpoints at 30, 15, 7, 3, and 1 day before expiry, plus expiry day itself.
               </p>
             </div>
             <div className="rounded-md border border-[#e3dfd4] bg-white p-3.5">

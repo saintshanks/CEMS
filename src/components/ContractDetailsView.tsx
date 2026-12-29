@@ -3,8 +3,17 @@ import {
   ArrowLeft, FileText, AlertTriangle, Check, Paperclip, Send, Clock
 } from 'lucide-react';
 import { Contract, ContractStatus, Document, Note, Milestone as ContractMilestone } from '../types';
-import { calculateDaysRemaining } from '../utils/dateUtils';
+import { calculateDaysRemaining, getTodayDateStr } from '../utils/dateUtils';
 
+/** Local timestamp shown in notes and contract history: YYYY-MM-DD HH:mm. */
+function formatLocalTimestamp(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
 
 interface ContractDetailsViewProps {
   contractId: string;
@@ -34,13 +43,13 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
   const [newNoteText, setNewNoteText] = useState('');
   const [noteAuthor, setNoteAuthor] = useState('Authorized Operator');
 
-  // Document simulated upload state
+  // Document metadata-only record state (no files are uploaded or stored)
   const [newDocName, setNewDocName] = useState('');
-  const [newDocSize, setNewDocSize] = useState('2.4 MB');
+  const [newDocSize, setNewDocSize] = useState('');
 
   // Milestone creation state
   const [newMilestoneTitle, setNewMilestoneTitle] = useState('');
-  const [newMilestoneDate, setNewMilestoneDate] = useState('2026-07-15');
+  const [newMilestoneDate, setNewMilestoneDate] = useState(() => getTodayDateStr());
 
   // Calculate days left
   const daysLeft = calculateDaysRemaining(contract.endDate);
@@ -62,7 +71,7 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
         // Append Audit Log
         const newAudit = {
           id: 'a-' + Math.random().toString().substring(2, 6),
-          date: '2026-07-06 07:48',
+          date: formatLocalTimestamp(),
           action: 'Milestone Updated',
           operator: 'Authorized Operator',
           details: `Milestone "${m.title}" marked as ${nextState ? 'Completed' : 'Incomplete'}.`
@@ -86,14 +95,14 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
 
     const noteObj: Note = {
       id: 'note-' + Math.random().toString().substring(2, 6),
-      date: '2026-07-06 07:48',
+      date: formatLocalTimestamp(),
       author: noteAuthor,
       text: newNoteText.trim()
     };
 
     const newAudit = {
       id: 'a-' + Math.random().toString().substring(2, 6),
-      date: '2026-07-06 07:48',
+      date: formatLocalTimestamp(),
       action: 'Note Appended',
       operator: noteAuthor,
       details: `Operator appended custom administrative note: "${newNoteText.substring(0, 30)}..."`
@@ -108,25 +117,26 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
     setNewNoteText('');
   };
 
-  // Simulate file attachment
-  const handleUploadDocument = (e: React.FormEvent) => {
+  // Adds a metadata-only document record. No file content is uploaded, copied or stored.
+  const handleAddDocumentRecord = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDocName.trim()) return;
 
-    const formattedName = newDocName.endsWith('.pdf') ? newDocName : newDocName + '.pdf';
+    const trimmedName = newDocName.trim().slice(0, 180);
+    const trimmedSize = newDocSize.trim().slice(0, 40);
     const docObj: Document = {
       id: 'doc-' + Math.random().toString().substring(2, 6),
-      name: formattedName,
-      size: newDocSize || '1.8 MB',
-      uploadedAt: '2026-07-06'
+      name: trimmedName,
+      size: trimmedSize || 'Not specified',
+      uploadedAt: getTodayDateStr()
     };
 
     const newAudit = {
       id: 'a-' + Math.random().toString().substring(2, 6),
-      date: '2026-07-06 07:48',
-      action: 'Document Uploaded',
+      date: formatLocalTimestamp(),
+      action: 'Document Metadata Added',
       operator: 'Authorized Operator',
-      details: `Operator uploaded file attachment: "${formattedName}".`
+      details: `Linked metadata-only record: "${trimmedName}". No file was uploaded or stored.`
     };
 
     onUpdateContract({
@@ -136,6 +146,7 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
     });
 
     setNewDocName('');
+    setNewDocSize('');
   };
 
   // Add manual milestone
@@ -152,7 +163,7 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
 
     const newAudit = {
       id: 'a-' + Math.random().toString().substring(2, 6),
-      date: '2026-07-06 07:48',
+      date: formatLocalTimestamp(),
       action: 'Milestone Added',
       operator: 'Authorized Operator',
       details: `Added milestone target: "${newMilestoneTitle}" with deadline ${newMilestoneDate}.`
@@ -172,7 +183,7 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
     const prevStatus = contract.status;
     const newAudit = {
       id: 'a-' + Math.random().toString().substring(2, 6),
-      date: '2026-07-06 07:48',
+      date: formatLocalTimestamp(),
       action: 'Status Shifted',
       operator: 'Authorized Operator',
       details: `Contract administrative status altered from "${prevStatus}" to "${status}".`
@@ -434,15 +445,22 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
           {activeTab === 'documents' && (
             <div className="space-y-4 rounded-lg border border-[#e3dfd4] bg-white p-5">
               <div className="flex items-baseline justify-between gap-3">
-                <h3 className="text-[15.5px] font-semibold text-[#0a2a3c]">Documents</h3>
-                <span className="text-[13.5px] text-[#8a887d]">PDF files linked to this contract</span>
+                <h3 className="text-[15.5px] font-semibold text-[#0a2a3c]">Documents (metadata only)</h3>
+                <span className="text-[13.5px] text-[#8a887d]">Reference labels, not stored files</span>
               </div>
 
-              <form onSubmit={handleUploadDocument} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <p className="rounded-md border border-[#e3dfd4] bg-[#fbfaf6] px-3 py-2 text-[13px] leading-relaxed text-[#5f5c52]">
+                CEMS stores document names and labels only. It does not upload, open, download or store file contents.
+                Keep the actual contract files in your own document system.
+              </p>
+
+              <form onSubmit={handleAddDocumentRecord} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <input
                   type="text"
                   required
-                  placeholder="Document name"
+                  maxLength={180}
+                  placeholder="Document name or file reference"
+                  aria-label="Document name or file reference"
                   value={newDocName}
                   onChange={(e) => setNewDocName(e.target.value)}
                   className="input sm:col-span-2"
@@ -450,13 +468,15 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    placeholder="Size, e.g. 2.4 MB"
+                    maxLength={40}
+                    placeholder="Label, e.g. 2.4 MB"
+                    aria-label="Optional size label"
                     value={newDocSize}
                     onChange={(e) => setNewDocSize(e.target.value)}
                     className="input flex-1"
                   />
                   <button type="submit" className="flex h-10 shrink-0 items-center gap-1 rounded-md bg-[#0a2a3c] px-3 text-[14.5px] font-medium text-white transition-colors hover:bg-[#061b26] cursor-pointer">
-                    <Paperclip className="h-3 w-3" /> Link
+                    <Paperclip className="h-3 w-3" /> Add record
                   </button>
                 </div>
               </form>
@@ -470,14 +490,16 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
                       </div>
                       <div className="min-w-0">
                         <span className="block truncate text-[14.5px] font-medium text-[#0a2a3c]">{doc.name}</span>
-                        <span className="font-mono text-[13px] tabular text-[#8a887d]">{doc.uploadedAt} &middot; {doc.size}</span>
+                        <span className="font-mono text-[13px] tabular text-[#8a887d]">Added {doc.uploadedAt} &middot; {doc.size}</span>
                       </div>
                     </div>
-                    <button className="shrink-0 text-[14px] font-medium text-[#0a2a3c] underline underline-offset-2 hover:text-[#8a887d] cursor-pointer">Download</button>
+                    <span className="shrink-0 rounded-full border border-[#e3dfd4] bg-[#fbfaf6] px-2 py-0.5 text-[12px] text-[#8a887d]">
+                      No file stored
+                    </span>
                   </div>
                 ))}
                 {contract.documents.length === 0 && (
-                  <p className="py-6 text-center text-[14.5px] text-[#8a887d]">No documents linked.</p>
+                  <p className="py-6 text-center text-[14.5px] text-[#8a887d]">No document metadata records.</p>
                 )}
               </div>
             </div>
@@ -561,7 +583,7 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-[15.5px] font-semibold text-[#0a2a3c]">Reminder schedule</h3>
-                <p className="mt-0.5 text-[13.5px] text-[#8a887d]">Email warnings queued before expiry</p>
+                <p className="mt-0.5 text-[13.5px] text-[#8a887d]">Local checkpoints before expiry; CEMS does not send email</p>
               </div>
               <Clock className="h-4 w-4 shrink-0 text-[#8a887d]" />
             </div>
@@ -580,7 +602,7 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
                         <span className={`h-1.5 w-1.5 rounded-full ${
                           isTriggered ? (rem.sent ? 'bg-[#385723]' : 'bg-amber-500') : 'bg-[#c9c5b8]'
                         }`} />
-                        {isTriggered ? (rem.sent ? 'Sent' : 'Queued') : 'Scheduled'}
+                        {isTriggered ? (rem.sent ? 'Reviewed' : 'Due') : 'Scheduled'}
                       </span>
                     </div>
                     <button
@@ -590,7 +612,7 @@ export default function ContractDetailsView({ contractId, contracts, onUpdateCon
                           ? 'border-[#0a2a3c] bg-[#0a2a3c] text-white'
                           : 'border-[#e3dfd4] bg-white text-[#cdc7b8] hover:text-[#8a887d]'
                       }`}
-                      title="Toggle sent state"
+                      title="Toggle checkpoint reviewed state"
                     >
                       <Check className="h-3 w-3" />
                     </button>

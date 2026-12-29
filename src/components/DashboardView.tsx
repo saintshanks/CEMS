@@ -46,19 +46,23 @@ export default function DashboardView({ contracts, vendors, onNavigate }: Dashbo
   const baseHealth = 100 - (expiredContracts * 15) - (highRiskExpiring * 10);
   const healthScore = Math.max(0, Math.min(100, baseHealth));
 
+  const openContracts = contracts.filter(c => c.status === 'Active' || c.status === 'Expiring');
   const windows = [
-    { label: '0–7 days', tone: 'bg-rose-500', count: contracts.filter(c => { const d = calculateDaysRemaining(c.endDate); return d >= 0 && d <= 7; }).length },
-    { label: '8–15 days', tone: 'bg-orange-500', count: contracts.filter(c => { const d = calculateDaysRemaining(c.endDate); return d >= 8 && d <= 15; }).length },
-    { label: '16–30 days', tone: 'bg-amber-400', count: contracts.filter(c => { const d = calculateDaysRemaining(c.endDate); return d >= 16 && d <= 30; }).length },
-    { label: '31–90 days', tone: 'bg-[#0a2a3c]', count: contracts.filter(c => { const d = calculateDaysRemaining(c.endDate); return d >= 31 && d <= 90; }).length },
+    { label: '0–7 days', tone: 'bg-rose-500', count: openContracts.filter(c => { const d = calculateDaysRemaining(c.endDate); return d >= 0 && d <= 7; }).length },
+    { label: '8–15 days', tone: 'bg-orange-500', count: openContracts.filter(c => { const d = calculateDaysRemaining(c.endDate); return d >= 8 && d <= 15; }).length },
+    { label: '16–30 days', tone: 'bg-amber-400', count: openContracts.filter(c => { const d = calculateDaysRemaining(c.endDate); return d >= 16 && d <= 30; }).length },
+    { label: '31–90 days', tone: 'bg-[#0a2a3c]', count: openContracts.filter(c => { const d = calculateDaysRemaining(c.endDate); return d >= 31 && d <= 90; }).length },
   ];
   const maxWindow = Math.max(1, ...windows.map(w => w.count));
 
-  const filteredContracts = contracts.filter(c =>
-    c.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.referenceNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.vendorName.toLowerCase().includes(searchTerm.toLowerCase())
-  ).slice(0, 5);
+  const filteredContracts = contracts
+    .filter(c =>
+      c.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      c.referenceNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      c.vendorName.toLowerCase().includes(searchTerm.toLowerCase())
+    )
+    .sort((a, b) => calculateDaysRemaining(a.endDate) - calculateDaysRemaining(b.endDate))
+    .slice(0, 5);
 
   const renewalsDue = contracts.filter(c => c.status === 'Expiring');
 
@@ -309,7 +313,7 @@ export default function DashboardView({ contracts, vendors, onNavigate }: Dashbo
             </div>
 
             <div className="px-5 py-3 border-t border-[#f0ede4] flex justify-between items-center text-[14px]">
-              <span className="text-[#8a887d]">Showing 5 of {totalContracts}</span>
+              <span className="text-[#8a887d]">Showing {filteredContracts.length} of {totalContracts}</span>
               <button onClick={() => onNavigate('Contracts')} className="text-[#0a2a3c] font-medium hover:underline flex items-center gap-1 cursor-pointer">
                 View all <ArrowUpRight className="h-3 w-3" />
               </button>
@@ -353,9 +357,9 @@ export default function DashboardView({ contracts, vendors, onNavigate }: Dashbo
                       <button
                         onClick={() => onNavigate('Notifications')}
                         className="h-9 px-2.5 bg-white hover:bg-[#f2f0e9] border border-[#e3dfd4] text-[#0a2a3c] text-[14px] font-medium rounded transition-colors cursor-pointer"
-                        title="Notify vendor"
+                        title="Open Reminders to copy a plain-text draft (CEMS does not send email)"
                       >
-                        Notify
+                        Draft
                       </button>
                     </div>
                   </div>

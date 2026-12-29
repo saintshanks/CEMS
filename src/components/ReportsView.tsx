@@ -44,7 +44,7 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
     {
       id: 'REP-001',
       title: 'Monthly renewal pipeline',
-      description: 'Contracts expiring in the next 90 days, with renewal status and the owner handling each negotiation.',
+      description: 'Contracts expiring within the next 90 days (including today), sorted by nearest expiry date.',
       category: 'operations',
       frequency: 'Monthly',
       author: 'Procurement',
@@ -52,7 +52,7 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
     {
       id: 'REP-002',
       title: 'Risk profile and exposure',
-      description: 'High-risk contracts across gas plants and drilling, with the safety alarms raised against them.',
+      description: 'Contracts with risk level High, sorted by nearest expiry date.',
       category: 'risk',
       frequency: 'Weekly',
       author: 'Risk and audit',
@@ -60,7 +60,7 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
     {
       id: 'REP-003',
       title: 'Departmental expiry forecast',
-      description: 'Expiry timelines and reminder milestones for Exploration, Drilling, Production, HSE and Logistics.',
+      description: 'All contracts ordered by department, then by expiry date within each department.',
       category: 'expiry',
       frequency: 'Weekly',
       author: 'Compliance',
@@ -68,7 +68,7 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
     {
       id: 'REP-004',
       title: 'Partner scorecard',
-      description: 'Vendor risk grades, compliance audits and open renewal milestones.',
+      description: 'All contracts ordered by partner name, then by expiry date within each partner.',
       category: 'risk',
       frequency: 'Monthly',
       author: 'Vetting',
@@ -78,11 +78,42 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
   const filteredTemplates = templates.filter(t => categoryFilter === 'all' || t.category === categoryFilter);
   const selectedTemplate = templates.find(t => t.id === selectedReportId) ?? null;
 
-  const expiringSoonCount = contracts.filter(c => {
+  const reportContracts = (() => {
+    if (!selectedTemplate) return [];
+    const daysLeft = (c: Contract) => calculateDaysRemaining(c.endDate);
+    const sorted = [...contracts];
+    switch (selectedTemplate.id) {
+      case 'REP-001':
+        return sorted
+          .filter(c => {
+            const days = daysLeft(c);
+            return days >= 0 && days <= 90;
+          })
+          .sort((a, b) => daysLeft(a) - daysLeft(b));
+      case 'REP-002':
+        return sorted
+          .filter(c => c.riskLevel === 'High')
+          .sort((a, b) => daysLeft(a) - daysLeft(b));
+      case 'REP-003':
+        return sorted.sort(
+          (a, b) => a.department.localeCompare(b.department) || daysLeft(a) - daysLeft(b)
+        );
+      case 'REP-004':
+        return sorted.sort(
+          (a, b) => a.vendorName.localeCompare(b.vendorName) || daysLeft(a) - daysLeft(b)
+        );
+      default:
+        return sorted.sort((a, b) => daysLeft(a) - daysLeft(b));
+    }
+  })();
+
+  const expiringSoonCount = reportContracts.filter(c => {
     const days = calculateDaysRemaining(c.endDate);
-    return c.status === 'Expiring' || (days >= 0 && days <= 30);
+    return days >= 0 && days <= 30;
   }).length;
-  const expiredCount = contracts.filter(c => calculateDaysRemaining(c.endDate) < 0 || c.status === 'Expired').length;
+  const expiredCount = reportContracts.filter(
+    c => calculateDaysRemaining(c.endDate) < 0 || c.status === 'Expired'
+  ).length;
 
   const handlePrint = () => {
     window.print();
@@ -195,13 +226,13 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
                 <div className="flex items-start justify-between gap-6 pb-5 border-b border-[#0a2a3c]">
                   <div>
                     <p className="text-[12.5px] font-medium uppercase tracking-[0.12em] text-[#8a887d]">
-                      CEMS · Contract Intelligence
+                      CEMS · Contract Expiry Monitoring
                     </p>
                     <h2 className="mt-1.5 text-[22px] font-semibold tracking-[-0.02em] leading-tight">
-                      Contract expiry audit
+                      {selectedTemplate.title}
                     </h2>
                     <p className="mt-1 text-[13.5px] text-[#8a887d]">
-                      Contract expiry audit and renewal workspace.
+                      {selectedTemplate.description}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -210,17 +241,11 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
                   </div>
                 </div>
 
-                {/* Report scope */}
-                <div className="pt-5">
-                  <h3 className="text-[16.5px] font-semibold tracking-[-0.01em]">{selectedTemplate.title}</h3>
-                  <p className="mt-1 text-[14px] leading-relaxed text-slate-600">{selectedTemplate.description}</p>
-                </div>
-
                 {/* Summary */}
                 <div className="mt-5 grid grid-cols-3 divide-x divide-[#e3dfd4] border-y border-[#e3dfd4] py-3.5">
                   <div className="pr-4">
-                    <p className="text-[12.5px] uppercase tracking-[0.08em] text-[#8a887d]">Monitored contracts</p>
-                    <p className="mt-1 text-[26px] font-semibold tabular tracking-[-0.02em]">{contracts.length}</p>
+                    <p className="text-[12.5px] uppercase tracking-[0.08em] text-[#8a887d]">Contracts in report</p>
+                    <p className="mt-1 text-[26px] font-semibold tabular tracking-[-0.02em]">{reportContracts.length}</p>
                   </div>
                   <div className="px-4">
                     <p className="text-[12.5px] uppercase tracking-[0.08em] text-[#8a887d]">Expiring in 30 days</p>
@@ -236,7 +261,7 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
                 <div className="mt-6">
                   <div className="flex items-baseline justify-between gap-3">
                     <h4 className="text-[13.5px] font-semibold uppercase tracking-[0.08em]">Contract index</h4>
-                    <span className="text-[13.5px] text-[#8a887d] tabular">{contracts.length} rows</span>
+                    <span className="text-[13.5px] text-[#8a887d] tabular">{reportContracts.length} rows</span>
                   </div>
 
                   <div className="mt-2 border border-[#e3dfd4] rounded overflow-hidden overflow-x-auto">
@@ -253,7 +278,14 @@ export default function ReportsView({ contracts }: ReportsViewProps) {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#eeece4]">
-                        {contracts.map(c => {
+                        {reportContracts.length === 0 && (
+                          <tr>
+                            <td colSpan={7} className="py-8 px-3 text-center text-[14px] text-slate-500">
+                              No contracts match this report&apos;s scope.
+                            </td>
+                          </tr>
+                        )}
+                        {reportContracts.map(c => {
                           const days = calculateDaysRemaining(c.endDate);
                           return (
                             <tr key={c.id} className="break-inside-avoid">

@@ -1,745 +1,821 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Mail, Send, AlertTriangle, CheckCircle, RefreshCw,
-  Search, Clock, Play, AlertOctagon, RotateCw, Settings,
-  Save, AlertCircle, Eye, EyeOff, Lock, BellRing, Monitor, ChevronDown
+  AlertCircle,
+  AlertTriangle,
+  BellRing,
+  Check,
+  CheckCircle,
+  Clock,
+  Copy,
+  Eye,
+  Mail,
+  Monitor,
+  Play,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
-import { EmailNotificationLog, EmailConfig } from '../types';
+import { Contract, EmailConfig } from '../types';
 import { ComputerNotificationPermission } from '../utils/notificationService';
+import {
+  ReminderQueueItem,
+  ReminderUrgency,
+  buildReminderDraft,
+  buildReminderQueue,
+} from '../utils/reminder';
 
 interface NotificationsViewProps {
-  emailLogs: EmailNotificationLog[];
+  contracts: Contract[];
+  activeThresholds: number[];
   emailConfig: EmailConfig;
-  setEmailConfig: React.Dispatch<React.SetStateAction<EmailConfig>>;
-  onTriggerSMTPTest: (
-    recipient: string,
-    subject: string,
-    contractId: string,
-    contractTitle: string,
-    sender?: string,
-    status?: 'Sent' | 'Failed' | 'Queued',
-    errorMessage?: string
-  ) => void;
-  onRetryEmail?: (id: string, customStatus?: 'Sent' | 'Failed', customErrorMessage?: string) => void;
   notificationPermission?: ComputerNotificationPermission;
   swActive?: boolean;
+  isDesktop?: boolean;
   onRequestComputerPermission?: () => Promise<void>;
   onTestComputerNotification?: () => Promise<{ ok: boolean; message: string }>;
   onScanExpiriesNow?: () => Promise<void>;
+  onPrepareReminder: (contract: Contract) => Promise<boolean>;
+  onNavigate: (page: string, selectedContractId?: string) => void;
 }
 
-const statusDot: Record<string, string> = {
-  Sent: 'bg-emerald-500',
-  Queued: 'bg-amber-500',
-  Failed: 'bg-rose-500',
+type UrgencyFilter = 'all' | ReminderUrgency;
+
+const URGENCY_META: Record<
+  ReminderUrgency,
+  { label: string; badge: string; dot: string; tone: string; icon: typeof AlertTriangle }
+> = {
+  overdue: {
+    label: 'Overdue',
+    badge: 'border-rose-200 bg-rose-50 text-rose-700',
+    dot: 'bg-rose-500',
+    tone: 'text-rose-600',
+    icon: AlertTriangle,
+  },
+  today: {
+    label: 'Due today',
+    badge: 'border-amber-200 bg-amber-50 text-amber-800',
+    dot: 'bg-amber-500',
+    tone: 'text-amber-700',
+    icon: Clock,
+  },
+  upcoming: {
+    label: 'Upcoming',
+    badge: 'border-[#e3dfd4] bg-[#f2f0e9] text-[#0a2a3c]',
+    dot: 'bg-[#c5a059]',
+    tone: 'text-[#0a2a3c]',
+    icon: Clock,
+  },
+};
+
+const PERMISSION_META: Record<
+  ComputerNotificationPermission,
+  { label: string; dot: string; badge: string }
+> = {
+  granted: {
+    label: 'Active',
+    dot: 'bg-emerald-500',
+    badge: 'border-emerald-200 bg-emerald-50 text-[#385723]',
+  },
+  denied: {
+    label: 'Blocked',
+    dot: 'bg-rose-500',
+    badge: 'border-rose-200 bg-rose-50 text-rose-700',
+  },
+  default: {
+    label: 'Not allowed',
+    dot: 'bg-amber-500',
+    badge: 'border-amber-200 bg-amber-50 text-amber-800',
+  },
+  unsupported: {
+    label: 'Unsupported',
+    dot: 'bg-[#a9a69b]',
+    badge: 'border-[#e3dfd4] bg-[#f2f0e9] text-[#8a887d]',
+  },
 };
 
 export default function NotificationsView({
-  emailLogs,
+  contracts,
+  activeThresholds,
   emailConfig,
-  setEmailConfig,
-  onTriggerSMTPTest,
-  onRetryEmail,
   notificationPermission = 'default',
-  swActive = false,
+  isDesktop = false,
   onRequestComputerPermission,
   onTestComputerNotification,
-  onScanExpiriesNow
+  onScanExpiriesNow,
+  onPrepareReminder,
+  onNavigate,
 }: NotificationsViewProps) {
-  // Search & filter
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [urgencyFilter, setUrgencyFilter] = useState<UrgencyFilter>('all');
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const [copyingKey, setCopyingKey] = useState<string | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ key: string; ok: boolean } | null>(null);
+  const [requesting, setRequesting] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testFeedback, setTestFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
 
-  // Editable configuration
-  const [senderEmail, setSenderEmail] = useState(emailConfig.senderEmail);
-  const [recipientEmail, setRecipientEmail] = useState(emailConfig.recipientEmail);
-  const [smtpHost, setSmtpHost] = useState(emailConfig.smtpHost);
-  const [smtpPort, setSmtpPort] = useState(emailConfig.smtpPort);
-  const [encryption, setEncryption] = useState<'SSL' | 'TLS' | 'None'>(emailConfig.encryption);
-  const [appName, setAppName] = useState(emailConfig.appName);
-  const [smtpPassword, setSmtpPassword] = useState(emailConfig.smtpPassword || '');
+  const permission = notificationPermission;
+  const permissionMeta = PERMISSION_META[permission] || PERMISSION_META.default;
+  const isGranted = permission === 'granted';
 
-  const [showConfigSection, setShowConfigSection] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<{ success: boolean; message: string } | null>(null);
-
-  // SMTP test state
-  const [isSendingTest, setIsSendingTest] = useState(false);
-  const [simulationMode, setSimulationMode] = useState<'Success' | 'Failed'>('Success');
-  const [failureReason, setFailureReason] = useState('Connection closed by remote mail host.');
-  const [testSteps, setTestSteps] = useState<string[]>([]);
-  const [testProgressMsg, setTestProgressMsg] = useState('');
-  const [retryingIds, setRetryingIds] = useState<string[]>([]);
-  const [computerNotifNotice, setComputerNotifNotice] = useState<{ ok: boolean; message: string } | null>(null);
-
-  // Derived statistics
-  const sentCount = emailLogs.filter(log => log.status === 'Sent').length;
-  const queuedCount = emailLogs.filter(log => log.status === 'Queued').length;
-  const failedCount = emailLogs.filter(log => log.status === 'Failed').length;
-  const retryQueueCount = emailLogs.filter(log => log.status === 'Failed' && log.retryCount > 0).length;
-
-  const testEmailLogs = emailLogs.filter(log =>
-    log.contractId === 'C-TEST' ||
-    log.subject === 'Contract Expiry Monitoring System - Test Email' ||
-    log.subject.includes('Test Email')
+  const thresholds = useMemo(
+    () =>
+      Array.from(
+        new Set(activeThresholds.filter((t) => Number.isFinite(t) && t > 0).map((t) => Math.round(t))),
+      ).sort((a, b) => a - b),
+    [activeThresholds],
   );
 
-  const lastTestEmail = testEmailLogs[0] || null;
-  const lastFailedTest = testEmailLogs.find(log => log.status === 'Failed') || null;
+  const queue = useMemo(
+    () => buildReminderQueue(contracts, activeThresholds, emailConfig),
+    [contracts, activeThresholds, emailConfig],
+  );
 
-  const filteredLogs = emailLogs.filter(log => {
-    const senderMatch = (log.sender || '').toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesSearch = log.recipient.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.subject.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.contractTitle.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      senderMatch;
+  const counts = useMemo(() => {
+    const base = { overdue: 0, today: 0, upcoming: 0 };
+    for (const item of queue) base[item.urgency] += 1;
+    return base;
+  }, [queue]);
 
-    const matchesStatus = statusFilter === 'all' || log.status === statusFilter;
+  const filteredQueue = useMemo(() => {
+    const needle = searchTerm.trim().toLowerCase();
+    return queue.filter((item) => {
+      if (urgencyFilter !== 'all' && item.urgency !== urgencyFilter) return false;
+      if (!needle) return true;
+      const { contract } = item;
+      return (
+        contract.title.toLowerCase().includes(needle) ||
+        contract.referenceNumber.toLowerCase().includes(needle) ||
+        contract.vendorName.toLowerCase().includes(needle) ||
+        contract.department.toLowerCase().includes(needle) ||
+        item.recipient.toLowerCase().includes(needle)
+      );
+    });
+  }, [queue, searchTerm, urgencyFilter]);
 
-    return matchesSearch && matchesStatus;
+  const previewItem: ReminderQueueItem | null = useMemo(
+    () => (previewKey ? queue.find((item) => item.key === previewKey) || null : null),
+    [queue, previewKey],
+  );
+
+  const previewDraft = useMemo(
+    () => (previewItem ? buildReminderDraft(previewItem.contract, emailConfig) : null),
+    [previewItem, emailConfig],
+  );
+
+  // Auto-clear transient copy feedback.
+  useEffect(() => {
+    if (!copyFeedback) return;
+    const timer = window.setTimeout(() => setCopyFeedback(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [copyFeedback]);
+
+  // Auto-clear the local scan confirmation.
+  useEffect(() => {
+    if (!scanNotice) return;
+    const timer = window.setTimeout(() => setScanNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [scanNotice]);
+
+  // Close the draft preview on Escape.
+  useEffect(() => {
+    if (!previewKey) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPreviewKey(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewKey]);
+
+  const handleCopy = async (item: ReminderQueueItem) => {
+    if (copyingKey) return;
+    setCopyingKey(item.key);
+    setCopyFeedback(null);
+    try {
+      const ok = await onPrepareReminder(item.contract);
+      setCopyFeedback({ key: item.key, ok });
+    } catch {
+      setCopyFeedback({ key: item.key, ok: false });
+    } finally {
+      setCopyingKey(null);
+    }
+  };
+
+  const handleRequestPermission = async () => {
+    if (!onRequestComputerPermission || requesting) return;
+    setRequesting(true);
+    setTestFeedback(null);
+    try {
+      await onRequestComputerPermission();
+    } finally {
+      setRequesting(false);
+    }
+  };
+
+  const handleTestAlert = async () => {
+    if (!onTestComputerNotification || testing) return;
+    setTesting(true);
+    setTestFeedback(null);
+    setScanNotice(null);
+    try {
+      const result = await onTestComputerNotification();
+      setTestFeedback(result);
+    } catch {
+      setTestFeedback({ ok: false, message: 'The test notification could not be sent.' });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleScanNow = async () => {
+    if (!onScanExpiriesNow || scanning) return;
+    setScanning(true);
+    setScanNotice(null);
+    setTestFeedback(null);
+    try {
+      await onScanExpiriesNow();
+      setScanNotice('Expiry scan finished. Matching contracts were sent to your system notification area.');
+    } catch {
+      setScanNotice('The expiry scan could not be completed. Try again.');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const clearFilters = () => {
+    setSearchTerm('');
+    setUrgencyFilter('all');
+  };
+
+  const isFiltering = searchTerm.trim().length > 0 || urgencyFilter !== 'all';
+
+  const todayLabel = new Date().toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
   });
 
-  const validateEmail = (email: string) => {
-    const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return re.test(email);
-  };
+  const thresholdsSummary =
+    thresholds.length > 0
+      ? `Includes overdue and due-today contracts plus upcoming ones within ${thresholds.join(', ')} days of expiry.`
+      : 'No reminder thresholds are set — only overdue and due-today contracts appear. Add thresholds in Settings.';
 
-  const handleSaveConfig = () => {
-    setSaveStatus(null);
-    if (!validateEmail(senderEmail)) {
-      setSaveStatus({ success: false, message: 'Enter a valid sender email address.' });
-      return;
-    }
-    if (!validateEmail(recipientEmail)) {
-      setSaveStatus({ success: false, message: 'Enter a valid recipient email address.' });
-      return;
-    }
-    if (!smtpHost.trim()) {
-      setSaveStatus({ success: false, message: 'SMTP host is required.' });
-      return;
-    }
-    if (!smtpPort.trim() || isNaN(Number(smtpPort))) {
-      setSaveStatus({ success: false, message: 'Enter a valid SMTP port.' });
-      return;
-    }
-    if (!appName.trim()) {
-      setSaveStatus({ success: false, message: 'Application name is required.' });
-      return;
-    }
+  const permissionMessage =
+    permission === 'granted'
+      ? isDesktop
+        ? 'Windows notifications are allowed. Alerts are shown while CEMS is open.'
+        : 'Browser notifications are allowed. Alerts are shown while CEMS is open.'
+      : permission === 'denied'
+        ? 'Notifications are blocked by the browser or system. Allow CEMS in your notification settings, then reopen CEMS.'
+        : permission === 'unsupported'
+          ? 'This system does not support system notifications. Use the reminder queue below and copy drafts manually.'
+          : 'Notifications are not allowed yet. Allow alerts so CEMS can show expiry notifications while it is open.';
 
-    setIsSaving(true);
-    setTimeout(() => {
-      setEmailConfig({
-        senderEmail: senderEmail.trim(),
-        recipientEmail: recipientEmail.trim(),
-        smtpHost: smtpHost.trim(),
-        smtpPort: smtpPort.trim(),
-        encryption,
-        appName: appName.trim(),
-        smtpPassword
-      });
-      setIsSaving(false);
-      setSaveStatus({ success: true, message: 'Email settings saved.' });
-    }, 650);
-  };
-
-  const triggerTestEmailSend = async (
-    customSender: string,
-    customRecipient: string,
-    mode: 'Success' | 'Failed',
-    reason: string
-  ) => {
-    // 1. Validation checks
-    if (!customSender.trim() || !validateEmail(customSender)) {
-      alert('Sender email is invalid.');
-      return;
-    }
-    if (!customRecipient.trim() || !validateEmail(customRecipient)) {
-      alert('Recipient email is invalid.');
-      return;
-    }
-    if (!smtpHost.trim() || !smtpPort.trim()) {
-      alert('SMTP host and port are required.');
-      return;
-    }
-
-    setIsSendingTest(true);
-    setTestSteps([]);
-    setTestProgressMsg('Connecting to mail server…');
-
-    const steps = [
-      `Connecting to ${smtpHost}:${smtpPort}`,
-      `Connection established`,
-      `Starting ${encryption} session`,
-      `Authenticating ${customSender}`,
-      `Recipient ${customRecipient} accepted`,
-      mode === 'Success'
-        ? `Sending test message`
-        : `Delivery rejected by remote host`,
-      mode === 'Success'
-        ? `Message accepted`
-        : `554 ${reason}`
-    ];
-
-    for (let i = 0; i < steps.length; i++) {
-      setTestProgressMsg(steps[i]);
-      setTestSteps(prev => [...prev, steps[i]]);
-      await new Promise(resolve => setTimeout(resolve, 300));
-    }
-
-    // Trigger state save in App
-    onTriggerSMTPTest(
-      customRecipient.trim(),
-      `${appName} - Test email`,
-      'C-TEST',
-      'SMTP test',
-      customSender.trim(),
-      mode === 'Success' ? 'Sent' : 'Failed',
-      mode === 'Success' ? undefined : reason
-    );
-
-    setIsSendingTest(false);
-  };
-
-  const handleRetryDispatch = async (id: string, logItem: EmailNotificationLog) => {
-    if (retryingIds.includes(id)) return;
-    setRetryingIds(prev => [...prev, id]);
-
-    await new Promise(resolve => setTimeout(resolve, 800));
-
-    if (onRetryEmail) {
-      onRetryEmail(id, 'Sent');
-    }
-
-    setRetryingIds(prev => prev.filter(item => item !== id));
-  };
-
-  const permissionLabel =
-    notificationPermission === 'granted' ? 'Granted'
-      : notificationPermission === 'denied' ? 'Blocked in browser'
-        : notificationPermission === 'unsupported' ? 'Not supported'
-          : 'Not granted';
-
-  const permissionDot =
-    notificationPermission === 'granted' ? 'bg-emerald-500'
-      : notificationPermission === 'denied' ? 'bg-rose-500'
-        : notificationPermission === 'unsupported' ? 'bg-slate-400'
-          : 'bg-amber-500';
+  const kpiCards: Array<{
+    key: 'overdue' | 'today' | 'upcoming';
+    label: string;
+    value: number;
+    hint: string;
+    tone: string;
+    dot: string;
+    icon: typeof AlertTriangle;
+  }> = [
+    {
+      key: 'overdue',
+      label: 'Overdue',
+      value: counts.overdue,
+      hint: 'Past the expiry date',
+      tone: 'text-rose-600',
+      dot: 'bg-rose-500',
+      icon: AlertTriangle,
+    },
+    {
+      key: 'today',
+      label: 'Due today',
+      value: counts.today,
+      hint: 'Expires today',
+      tone: 'text-amber-700',
+      dot: 'bg-amber-500',
+      icon: Clock,
+    },
+    {
+      key: 'upcoming',
+      label: 'Upcoming',
+      value: counts.upcoming,
+      hint: thresholds.length > 0 ? `Within ${thresholds.join(', ')} days` : 'No thresholds configured',
+      tone: 'text-[#0a2a3c]',
+      dot: 'bg-[#c5a059]',
+      icon: Clock,
+    },
+  ];
 
   return (
     <div id="notifications-view" className="space-y-5">
-
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-[26px] font-semibold tracking-[-0.02em] leading-tight text-[#0a2a3c]">Email reminders</h1>
-          <p className="text-[14.5px] text-[#8a887d] mt-1">Delivery log, SMTP configuration and test messages.</p>
+          <h1 className="text-[26px] font-semibold leading-tight tracking-[-0.02em] text-[#0a2a3c]">
+            Reminders
+          </h1>
+          <p className="mt-1 max-w-2xl text-[14.5px] leading-relaxed text-[#8a887d]">
+            Local reminder queue and system alerts. CEMS prepares reminder drafts for you to copy —
+            it does not send email.
+          </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            onClick={() => setShowConfigSection(!showConfigSection)}
-            className={`h-10 px-3 text-[14.5px] font-medium rounded-md flex items-center gap-1.5 transition-colors border cursor-pointer ${
-              showConfigSection
-                ? 'bg-[#f2f0e9] text-[#0a2a3c] border-[#e3dfd4]'
-                : 'bg-white hover:bg-[#f2f0e9] text-[#0a2a3c] border-[#e3dfd4]'
-            }`}
-          >
-            <Settings className="h-3.5 w-3.5" />
-            SMTP settings
-          </button>
-          <button
-            onClick={() => triggerTestEmailSend(senderEmail, recipientEmail, simulationMode, failureReason)}
-            disabled={isSendingTest}
-            className="h-10 px-3 bg-[#0a2a3c] hover:bg-[#0a2a3c]/90 text-white text-[14.5px] font-medium rounded-md flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            <Send className="h-3.5 w-3.5" /> Send test email
-          </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e3dfd4] bg-white px-2.5 py-1 text-[12.5px] font-medium text-[#8a887d]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#c5a059]" />
+            Local drafts only
+          </span>
+          <span className="hidden text-[13.5px] tabular-nums text-[#8a887d] md:inline">{todayLabel}</span>
         </div>
       </div>
 
-      {/* KPIs */}
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-        <div className="bg-white p-4 rounded-lg border border-[#e3dfd4]">
-          <div className="flex items-center gap-1.5 text-[13.5px] text-[#8a887d]">
-            <Clock className="h-3.5 w-3.5" /> Queued
-          </div>
-          <div className="mt-3 text-[28px] font-semibold tracking-[-0.02em] leading-none tabular text-[#0a2a3c]">{queuedCount}</div>
-          <div className="mt-2 text-[13.5px] text-[#8a887d]">Waiting for a scan</div>
-        </div>
-
-        <div className="bg-white p-4 rounded-lg border border-[#e3dfd4]">
-          <div className="flex items-center gap-1.5 text-[13.5px] text-[#8a887d]">
-            <CheckCircle className="h-3.5 w-3.5" /> Sent
-          </div>
-          <div className="mt-3 text-[28px] font-semibold tracking-[-0.02em] leading-none tabular text-[#0a2a3c]">{sentCount}</div>
-          <div className="mt-2 text-[13.5px] text-[#8a887d]">Delivered by SMTP</div>
-        </div>
-
-        <div className="bg-white p-4 rounded-lg border border-[#e3dfd4]">
-          <div className="flex items-center gap-1.5 text-[13.5px] text-[#8a887d]">
-            <AlertOctagon className="h-3.5 w-3.5" /> Failed
-          </div>
-          <div className={`mt-3 text-[28px] font-semibold tracking-[-0.02em] leading-none tabular ${failedCount > 0 ? 'text-rose-600' : 'text-[#0a2a3c]'}`}>
-            {failedCount}
-          </div>
-          <div className="mt-2 text-[13.5px] text-[#8a887d]">Delivery errors</div>
-        </div>
-
-        <div className="bg-white p-4 rounded-lg border border-[#e3dfd4]">
-          <div className="flex items-center gap-1.5 text-[13.5px] text-[#8a887d]">
-            <RefreshCw className="h-3.5 w-3.5" /> Retries
-          </div>
-          <div className="mt-3 text-[28px] font-semibold tracking-[-0.02em] leading-none tabular text-[#0a2a3c]">{retryQueueCount}</div>
-          <div className="mt-2 text-[13.5px] text-[#8a887d]">Failed with retry history</div>
-        </div>
-      </div>
-
-      {/* Desktop notifications */}
-      <div className="bg-white p-5 rounded-lg border border-[#e3dfd4]">
-        <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Monitor className="h-4 w-4 text-[#8a887d] mt-0.5 shrink-0" />
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0a2a3c]">Desktop notifications</h2>
-                <span className="inline-flex items-center gap-1.5 text-[13.5px] text-[#8a887d]">
-                  <span className={`h-1.5 w-1.5 rounded-full ${permissionDot}`} />
-                  {permissionLabel}
-                </span>
+      {/* Queue KPIs */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {kpiCards.map((card) => {
+          const Icon = card.icon;
+          return (
+            <div key={card.key} className="rounded-lg border border-[#e3dfd4] bg-white p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13.5px] text-[#8a887d]">{card.label}</span>
+                <Icon className={`h-3.5 w-3.5 ${card.value > 0 ? card.tone : 'text-[#b9b5a8]'}`} />
               </div>
-              <p className="mt-1 text-[14px] leading-relaxed text-slate-600 max-w-xl">
-                Background alerts fire when a contract approaches expiry, even if this window is closed.
-                Service worker is {swActive ? 'active' : 'on standby'}.
+              <div className={`mt-2 text-[28px] font-semibold leading-none tracking-[-0.02em] tabular-nums ${card.value > 0 ? card.tone : 'text-[#0a2a3c]'}`}>
+                {card.value}
+              </div>
+              <p className="mt-1.5 flex items-center gap-1.5 text-[13px] text-[#8a887d]">
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${card.dot}`} aria-hidden="true" />
+                <span className="truncate">{card.hint}</span>
               </p>
             </div>
+          );
+        })}
+
+        <div className="rounded-lg border border-[#e3dfd4] bg-white p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13.5px] text-[#8a887d]">Desktop alerts</span>
+            <Monitor className={`h-3.5 w-3.5 ${isGranted ? 'text-[#385723]' : 'text-[#b9b5a8]'}`} />
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${permissionMeta.dot}`} aria-hidden="true" />
+            <span className={`text-[22px] font-semibold leading-none tracking-[-0.01em] ${isGranted ? 'text-[#0a2a3c]' : 'text-[#8a887d]'}`}>
+              {permissionMeta.label}
+            </span>
+          </div>
+          <p className="mt-1.5 truncate text-[13px] text-[#8a887d]">
+            {isDesktop ? 'Windows notifications' : 'Browser notifications'}
+          </p>
+        </div>
+      </div>
+
+      {/* Desktop alerts control card */}
+      <section className="rounded-lg border border-[#e3dfd4] bg-white p-4 sm:p-5" aria-labelledby="desktop-alerts-heading">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#f2f0e9] text-[#0a2a3c]">
+              <BellRing className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="desktop-alerts-heading" className="text-[15.5px] font-semibold text-[#0a2a3c]">
+                  Desktop alerts
+                </h2>
+                <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[12px] font-medium ${permissionMeta.badge}`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${permissionMeta.dot}`} aria-hidden="true" />
+                  {permissionMeta.label}
+                </span>
+              </div>
+              <p className="mt-1 max-w-2xl text-[14px] leading-relaxed text-[#8a887d]">
+                {permissionMessage}
+              </p>
+              {isDesktop && (
+                <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[#8a887d]">
+                  Alerts are delivered while CEMS is open. Closing the window exits CEMS — it does not
+                  keep running in the background.
+                </p>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {notificationPermission !== 'granted' && onRequestComputerPermission && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {permission === 'default' && onRequestComputerPermission && (
               <button
-                onClick={async () => {
-                  await onRequestComputerPermission();
-                }}
-                className="h-10 px-3 bg-[#0a2a3c] hover:bg-[#0a2a3c]/90 text-white text-[14.5px] font-medium rounded-md flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                type="button"
+                onClick={() => void handleRequestPermission()}
+                disabled={requesting}
+                className="flex h-9 items-center gap-1.5 rounded-md bg-[#0a2a3c] px-3 text-[14px] font-medium text-white transition-colors hover:bg-[#061b26] disabled:cursor-default disabled:opacity-60 cursor-pointer"
               >
-                <BellRing className="h-3.5 w-3.5" /> Allow alerts
+                {requesting ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <BellRing className="h-3.5 w-3.5" />
+                )}
+                {requesting ? 'Requesting…' : 'Allow alerts'}
               </button>
             )}
+
             {onTestComputerNotification && (
               <button
-                onClick={async () => {
-                  const res = await onTestComputerNotification();
-                  setComputerNotifNotice(res);
-                }}
-                className="h-10 px-3 bg-white hover:bg-[#f2f0e9] border border-[#e3dfd4] text-[#0a2a3c] text-[14.5px] font-medium rounded-md flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                type="button"
+                onClick={() => void handleTestAlert()}
+                disabled={!isGranted || testing}
+                title={!isGranted ? 'Allow alerts first' : undefined}
+                className="flex h-9 items-center gap-1.5 rounded-md border border-[#e3dfd4] bg-white px-3 text-[14px] font-medium text-[#0a2a3c] transition-colors hover:bg-[#f2f0e9] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
               >
-                Send test alert
+                {testing ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                {testing ? 'Sending…' : 'Send test alert'}
               </button>
             )}
+
             {onScanExpiriesNow && (
               <button
-                onClick={() => onScanExpiriesNow()}
-                className="h-10 px-3 bg-[#c5a059] hover:bg-[#b3904d] text-[#0a2a3c] text-[14.5px] font-medium rounded-md flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                type="button"
+                onClick={() => void handleScanNow()}
+                disabled={!isGranted || scanning}
+                title={!isGranted ? 'Allow alerts first' : undefined}
+                className="flex h-9 items-center gap-1.5 rounded-md border border-[#e3dfd4] bg-white px-3 text-[14px] font-medium text-[#0a2a3c] transition-colors hover:bg-[#f2f0e9] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
               >
-                <Play className="h-3 w-3" /> Run expiry scan
+                <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                {scanning ? 'Scanning…' : 'Scan now'}
               </button>
             )}
           </div>
         </div>
 
-        {computerNotifNotice && (
-          <div className={`mt-3 px-3 py-2 rounded-md border text-[14px] flex items-center gap-2 ${
-            computerNotifNotice.ok
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-amber-50 border-amber-200 text-amber-800'
-          }`}>
-            {computerNotifNotice.ok ? <CheckCircle className="h-3.5 w-3.5 shrink-0" /> : <AlertCircle className="h-3.5 w-3.5 shrink-0" />}
-            <span>{computerNotifNotice.message}</span>
+        {(testFeedback || scanNotice) && (
+          <div role="status" aria-live="polite" className="mt-3 space-y-1.5 border-t border-[#f0ede4] pt-3">
+            {testFeedback && (
+              <p
+                className={`flex items-start gap-2 text-[13.5px] leading-relaxed ${
+                  testFeedback.ok ? 'text-[#385723]' : 'text-rose-700'
+                }`}
+              >
+                {testFeedback.ok ? (
+                  <CheckCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{testFeedback.message}</span>
+              </p>
+            )}
+            {scanNotice && (
+              <p className="flex items-start gap-2 text-[13.5px] leading-relaxed text-[#8a887d]">
+                <BellRing className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{scanNotice}</span>
+              </p>
+            )}
           </div>
         )}
-      </div>
+      </section>
 
-      {/* SMTP configuration */}
-      <AnimatePresence>
-        {showConfigSection && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className="overflow-hidden"
-          >
-            <div className="bg-white p-5 rounded-lg border border-[#e3dfd4]">
-              <div className="flex items-center gap-2 pb-3 border-b border-[#e3dfd4]">
-                <Mail className="h-3.5 w-3.5 text-[#8a887d]" />
-                <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0a2a3c]">SMTP configuration</h2>
-              </div>
+      {/* Reminder queue */}
+      <section className="overflow-hidden rounded-lg border border-[#e3dfd4] bg-white" aria-labelledby="reminder-queue-heading">
+        <div className="space-y-3 border-b border-[#e3dfd4] p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <div className="min-w-0">
+              <h2 id="reminder-queue-heading" className="text-[15.5px] font-semibold text-[#0a2a3c]">
+                Reminder queue
+                <span className="ml-2 text-[13.5px] font-normal tabular-nums text-[#8a887d]">
+                  {queue.length} contract{queue.length === 1 ? '' : 's'}
+                </span>
+              </h2>
+              <p className="mt-0.5 text-[13.5px] leading-relaxed text-[#8a887d]">{thresholdsSummary}</p>
+            </div>
+          </div>
 
-              {saveStatus && (
-                <div className={`mt-3 px-3 py-2 rounded-md border flex gap-2 items-start text-[14px] leading-relaxed ${
-                  saveStatus.success
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-rose-50 border-rose-200 text-rose-800'
-                }`}>
-                  {saveStatus.success
-                    ? <CheckCircle className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                    : <AlertCircle className="h-3.5 w-3.5 text-rose-600 shrink-0 mt-0.5" />}
-                  <span>{saveStatus.message}</span>
-                </div>
-              )}
+          <div className="flex flex-col gap-2.5 sm:flex-row">
+            <div className="relative w-full sm:flex-1">
+              <Search className="absolute left-2.5 top-3 h-3.5 w-3.5 text-[#8a887d]" />
+              <input
+                type="text"
+                placeholder="Search by contract, reference, partner, or recipient…"
+                aria-label="Search reminders"
+                value={searchTerm}
+                onChange={(event) => setSearchTerm(event.target.value)}
+                className="h-10 w-full rounded-md border border-[#e3dfd4] bg-[#f2f0e9] pl-8 pr-3 text-[14.5px] text-[#0a2a3c] transition-colors placeholder:text-[#a9a69b] focus:border-[#c5a059] focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-[#c5a059]"
+              />
+            </div>
+            <div className="relative w-full sm:w-52">
+              <select
+                value={urgencyFilter}
+                onChange={(event) => setUrgencyFilter(event.target.value as UrgencyFilter)}
+                aria-label="Filter reminders by urgency"
+                className="h-10 w-full cursor-pointer appearance-none rounded-md border border-[#e3dfd4] bg-[#f2f0e9] pl-3 pr-8 text-[14.5px] text-[#0a2a3c] focus:border-[#c5a059] focus:outline-hidden focus:ring-1 focus:ring-[#c5a059]"
+              >
+                <option value="all">All reminders ({queue.length})</option>
+                <option value="overdue">Overdue ({counts.overdue})</option>
+                <option value="today">Due today ({counts.today})</option>
+                <option value="upcoming">Upcoming ({counts.upcoming})</option>
+              </select>
+              <SlidersHorizontal className="pointer-events-none absolute right-2.5 top-3 h-3.5 w-3.5 text-[#8a887d]" />
+            </div>
+          </div>
+        </div>
 
-              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-[13.5px] text-[#8a887d] mb-1">Application name</label>
-                    <input
-                      type="text"
-                      value={appName}
-                      onChange={(e) => setAppName(e.target.value)}
-                      className="input"
+        {queue.length === 0 ? (
+          <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-emerald-50 text-[#385723]">
+              <CheckCircle className="h-5 w-5" />
+            </div>
+            <h3 className="mt-3 text-[15.5px] font-semibold text-[#0a2a3c]">No reminders right now</h3>
+            <p className="mt-1 max-w-md text-[14px] leading-relaxed text-[#8a887d]">
+              No active contracts are overdue, due today, or inside your reminder thresholds. Archived
+              and terminated contracts are excluded from the queue.
+            </p>
+          </div>
+        ) : filteredQueue.length === 0 ? (
+          <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#f2f0e9] text-[#8a887d]">
+              <Search className="h-5 w-5" />
+            </div>
+            <h3 className="mt-3 text-[15.5px] font-semibold text-[#0a2a3c]">No reminders match your filters</h3>
+            <p className="mt-1 max-w-md text-[14px] leading-relaxed text-[#8a887d]">
+              Try a different search term or urgency filter.
+            </p>
+            {isFiltering && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="mt-4 flex h-9 items-center gap-1.5 rounded-md border border-[#e3dfd4] bg-white px-3 text-[14px] font-medium text-[#0a2a3c] transition-colors hover:bg-[#f2f0e9] cursor-pointer"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        ) : (
+          <ul className="divide-y divide-[#e3dfd4]/70">
+            {filteredQueue.map((item) => {
+              const meta = URGENCY_META[item.urgency];
+              const isCopying = copyingKey === item.key;
+              const feedback =
+                copyFeedback && copyFeedback.key === item.key ? copyFeedback : null;
+              const copied = Boolean(feedback?.ok);
+
+              return (
+                <li
+                  key={item.key}
+                  className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-[#fbfaf6] lg:flex-row lg:items-center lg:justify-between"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <span
+                      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${meta.dot}`}
+                      aria-hidden="true"
                     />
-                  </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] font-medium ${meta.badge}`}>
+                          {meta.label}
+                        </span>
+                        <span className="font-mono text-[13px] text-[#8a887d]">
+                          {item.contract.referenceNumber}
+                        </span>
+                        {item.matchedThreshold !== null && (
+                          <span className="text-[13px] text-[#8a887d]">
+                            Within {item.matchedThreshold}-day threshold
+                          </span>
+                        )}
+                      </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <div className="sm:col-span-2">
-                      <label className="block text-[13.5px] text-[#8a887d] mb-1">SMTP host</label>
-                      <input
-                        type="text"
-                        value={smtpHost}
-                        onChange={(e) => setSmtpHost(e.target.value)}
-                        className="input"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[13.5px] text-[#8a887d] mb-1">Port</label>
-                      <input
-                        type="text"
-                        value={smtpPort}
-                        onChange={(e) => setSmtpPort(e.target.value)}
-                        className="input"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[13.5px] text-[#8a887d] mb-1">Encryption</label>
-                    <div className="flex gap-1 p-0.5 bg-[#f2f0e9] rounded-md border border-[#e3dfd4]">
-                      {['SSL', 'TLS', 'None'].map((p) => (
-                        <button
-                          key={p}
-                          type="button"
-                          onClick={() => setEncryption(p as any)}
-                          className={`flex-1 h-9 rounded text-[14px] font-medium transition-colors cursor-pointer ${
-                            encryption === p
-                              ? 'bg-[#0a2a3c] text-white'
-                              : 'text-[#8a887d] hover:text-[#0a2a3c]'
-                          }`}
-                        >
-                          {p}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-[13.5px] text-[#8a887d] mb-1">Sender email</label>
-                    <input
-                      type="email"
-                      value={senderEmail}
-                      onChange={(e) => setSenderEmail(e.target.value)}
-                      className="input"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[13.5px] text-[#8a887d] mb-1">Test recipient</label>
-                    <input
-                      type="email"
-                      value={recipientEmail}
-                      onChange={(e) => setRecipientEmail(e.target.value)}
-                      className="input"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[13.5px] text-[#8a887d] mb-1 flex items-center gap-1">
-                      <Lock className="h-3 w-3" /> App password
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        value={smtpPassword}
-                        onChange={(e) => setSmtpPassword(e.target.value)}
-                        placeholder="••••••••••••"
-                        className="input pr-9"
-                      />
                       <button
                         type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a887d] hover:text-[#0a2a3c] transition-colors cursor-pointer"
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        onClick={() => onNavigate('ContractDetails', item.contract.id)}
+                        className="block max-w-full cursor-pointer truncate text-left text-[15px] font-medium text-[#0a2a3c] underline-offset-2 hover:underline"
                       >
-                        {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        {item.contract.title}
                       </button>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[#8a887d]">
+                        <span>{item.contract.vendorName}</span>
+                        <span>{item.contract.department}</span>
+                        <span>
+                          Expiry{' '}
+                          <span className="tabular-nums text-[#0a2a3c]/70">{item.contract.endDate}</span>
+                        </span>
+                        <span className="inline-flex min-w-0 items-center gap-1">
+                          <Mail className="h-3 w-3 shrink-0" />
+                          <span className="truncate">
+                            {item.recipient || 'No recipient — set a default in Settings'}
+                          </span>
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </div>
 
-              <div className="mt-4 pt-3 border-t border-[#e3dfd4] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[13.5px] text-[#8a887d]">Test result</span>
-                  <div className="inline-flex p-0.5 bg-[#f2f0e9] rounded-md border border-[#e3dfd4]">
+                  <div className="flex flex-wrap items-center gap-2 pl-5 lg:shrink-0 lg:justify-end lg:pl-0">
+                    <span className={`mr-1 text-[14px] font-medium tabular-nums ${meta.tone}`}>
+                      {item.urgencyLabel}
+                    </span>
+
                     <button
                       type="button"
-                      onClick={() => setSimulationMode('Success')}
-                      className={`h-8 px-3 rounded text-[13.5px] font-medium transition-colors cursor-pointer ${
-                        simulationMode === 'Success' ? 'bg-white text-[#0a2a3c] shadow-xs' : 'text-[#8a887d]'
-                      }`}
+                      onClick={() => onNavigate('ContractDetails', item.contract.id)}
+                      className="flex h-9 items-center gap-1.5 rounded-md border border-[#e3dfd4] bg-white px-2.5 text-[14px] font-medium text-[#0a2a3c] transition-colors hover:bg-[#f2f0e9] cursor-pointer"
                     >
-                      Deliver
+                      <Eye className="h-3.5 w-3.5 text-[#8a887d]" />
+                      View contract
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => setSimulationMode('Failed')}
-                      className={`h-8 px-3 rounded text-[13.5px] font-medium transition-colors cursor-pointer ${
-                        simulationMode === 'Failed' ? 'bg-white text-rose-700 shadow-xs' : 'text-[#8a887d]'
+                      onClick={() => {
+                        setCopyFeedback(null);
+                        setPreviewKey(item.key);
+                      }}
+                      className="flex h-9 items-center gap-1.5 rounded-md border border-[#e3dfd4] bg-white px-2.5 text-[14px] font-medium text-[#0a2a3c] transition-colors hover:bg-[#f2f0e9] cursor-pointer"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-[#8a887d]" />
+                      Preview
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(item)}
+                      disabled={isCopying}
+                      title={item.recipient ? `Copy a draft addressed to ${item.recipient}` : 'Copy a reminder draft'}
+                      className={`flex h-9 items-center gap-1.5 rounded-md px-2.5 text-[14px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                        copied
+                          ? 'border border-emerald-200 bg-emerald-50 text-[#385723]'
+                          : feedback && !feedback.ok
+                            ? 'border border-rose-200 bg-rose-50 text-rose-700'
+                            : 'bg-[#0a2a3c] text-white hover:bg-[#061b26] disabled:opacity-60'
                       }`}
                     >
-                      Fail
+                      {isCopying ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : copied ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : feedback && !feedback.ok ? (
+                        <AlertCircle className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5 text-[#c5a059]" />
+                      )}
+                      {isCopying ? 'Copying…' : copied ? 'Copied' : feedback && !feedback.ok ? 'Copy failed' : 'Copy reminder'}
                     </button>
                   </div>
-                  {simulationMode === 'Failed' && (
-                    <input
-                      type="text"
-                      value={failureReason}
-                      onChange={(e) => setFailureReason(e.target.value)}
-                      placeholder="Failure reason"
-                      className="input h-9 w-full sm:w-64"
-                    />
-                  )}
-                </div>
 
+                  {feedback && !feedback.ok && (
+                    <p role="alert" className="pl-5 text-[13px] leading-relaxed text-rose-700 lg:hidden">
+                      Could not copy automatically. Open Preview and copy the draft manually.
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {/* How reminders work */}
+        <div className="grid grid-cols-1 gap-3 border-t border-[#e3dfd4] bg-[#fbfaf6] px-4 py-4 text-[13px] leading-relaxed text-[#8a887d] sm:grid-cols-3">
+          <div className="flex items-start gap-2.5">
+            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8a887d]" />
+            <p>
+              <span className="font-medium text-[#0a2a3c]">Computed locally.</span> The queue uses your
+              contract expiry dates and active thresholds. Archived and terminated contracts are
+              excluded.
+            </p>
+          </div>
+          <div className="flex items-start gap-2.5">
+            <Copy className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8a887d]" />
+            <p>
+              <span className="font-medium text-[#0a2a3c]">Copy reminder.</span> Builds a plain-text draft
+              addressed to the contract manager, or your default recipient when no manager email is set.
+            </p>
+          </div>
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8a887d]" />
+            <p>
+              <span className="font-medium text-[#0a2a3c]">No email is sent.</span> CEMS does not connect
+              to a mail server. Paste the draft into your own email client to send it.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Draft preview modal */}
+      <AnimatePresence>
+        {previewItem && previewDraft && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#061b26]/60 p-4 backdrop-blur-[2px]"
+            onClick={() => setPreviewKey(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.98 }}
+              transition={{ duration: 0.15, ease: 'easeOut' }}
+              onClick={(event) => event.stopPropagation()}
+              className="flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-[#e3dfd4] bg-white shadow-2xl"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="reminder-draft-title"
+            >
+              <div className="flex items-center justify-between gap-3 bg-[#0a2a3c] px-4 py-3 text-white">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[3px] bg-[#c5a059] text-[#0a2a3c]">
+                    <Mail className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 id="reminder-draft-title" className="text-[15px] font-medium leading-tight">
+                      Reminder draft
+                    </h3>
+                    <p className="truncate text-[12.5px] text-white/60">
+                      {previewItem.contract.referenceNumber} · {previewItem.contract.title}
+                    </p>
+                  </div>
+                </div>
                 <button
-                  onClick={handleSaveConfig}
-                  disabled={isSaving}
-                  className="h-10 px-3 bg-[#0a2a3c] hover:bg-[#0a2a3c]/90 text-white text-[14.5px] font-medium rounded-md flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                  type="button"
+                  onClick={() => setPreviewKey(null)}
+                  className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+                  aria-label="Close reminder draft preview"
                 >
-                  {isSaving ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                  Save settings
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-            </div>
-          </motion.div>
+
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#fbfaf6] p-4">
+                <div className="divide-y divide-[#f0ede4] rounded-md border border-[#e3dfd4] bg-white text-[14px]">
+                  <div className="flex gap-3 px-3.5 py-2.5">
+                    <span className="w-16 shrink-0 text-[13px] text-[#8a887d]">To</span>
+                    <span className="break-all font-mono text-[13.5px] text-[#0a2a3c]">
+                      {previewDraft.recipient || '(no recipient — set a default recipient in Settings)'}
+                    </span>
+                  </div>
+                  <div className="flex gap-3 px-3.5 py-2.5">
+                    <span className="w-16 shrink-0 text-[13px] text-[#8a887d]">Subject</span>
+                    <span className="break-words text-[14px] text-[#0a2a3c]">{previewDraft.subject}</span>
+                  </div>
+                </div>
+
+                <div className="rounded-md border border-[#e3dfd4] bg-white p-4">
+                  <pre className="whitespace-pre-wrap break-words font-sans text-[14px] leading-relaxed text-[#0a2a3c]/85">
+                    {previewDraft.body}
+                  </pre>
+                </div>
+
+                <p className="flex items-start gap-2 text-[13px] leading-relaxed text-[#8a887d]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  Nothing is sent from CEMS. Copy this draft and paste it into your own email client.
+                </p>
+
+                {copyFeedback && copyFeedback.key === previewItem.key && !copyFeedback.ok && (
+                  <p
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-[13.5px] leading-relaxed text-rose-700"
+                  >
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    Copy failed. Select the draft text above and copy it manually.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-col-reverse gap-2 border-t border-[#e3dfd4] bg-white px-4 py-3 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPreviewKey(null)}
+                  className="h-10 cursor-pointer rounded-md border border-[#e3dfd4] bg-white px-3 text-[14.5px] font-medium text-[#0a2a3c] transition-colors hover:bg-[#f2f0e9]"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => void handleCopy(previewItem)}
+                  disabled={copyingKey === previewItem.key}
+                  className={`flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-[14.5px] font-medium transition-colors disabled:cursor-default disabled:opacity-60 ${
+                    copyFeedback && copyFeedback.key === previewItem.key && copyFeedback.ok
+                      ? 'bg-[#385723] text-white'
+                      : 'bg-[#0a2a3c] text-white hover:bg-[#061b26]'
+                  }`}
+                >
+                  {copyingKey === previewItem.key ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  ) : copyFeedback && copyFeedback.key === previewItem.key && copyFeedback.ok ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 text-[#c5a059]" />
+                  )}
+                  {copyingKey === previewItem.key
+                    ? 'Copying…'
+                    : copyFeedback && copyFeedback.key === previewItem.key && copyFeedback.ok
+                      ? `Copied draft for ${previewDraft.recipient || 'recipient'}`
+                      : 'Copy reminder'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
-
-      {/* Test progress / result */}
-      {isSendingTest && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-[#f7f5ef] border border-[#e3dfd4] text-[14px] text-[#0a2a3c]">
-          <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#8a887d] shrink-0" />
-          <span className="truncate">{testProgressMsg}</span>
-        </div>
-      )}
-
-      {!isSendingTest && testSteps.length > 0 && lastTestEmail && (
-        <div className={`flex items-center justify-between gap-3 px-3 py-2 rounded-md border text-[14px] ${
-          lastTestEmail.status === 'Sent'
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-            : 'bg-rose-50 border-rose-200 text-rose-800'
-        }`}>
-          <span className="truncate">
-            {lastTestEmail.status === 'Sent'
-              ? `Test email sent to ${lastTestEmail.recipient}.`
-              : `Test email failed: ${lastTestEmail.errorMessage || failureReason}`}
-          </span>
-          <button
-            onClick={() => setTestSteps([])}
-            className="text-[13.5px] font-medium opacity-60 hover:opacity-100 transition-opacity cursor-pointer shrink-0"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Test history */}
-      <div className="bg-white rounded-lg border border-[#e3dfd4]">
-        <div className="px-5 pt-4 pb-3 flex items-center justify-between">
-          <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0a2a3c]">Test delivery</h2>
-          {lastTestEmail && (
-            <span className="text-[13.5px] text-[#8a887d]">{lastTestEmail.date} {lastTestEmail.time || ''}</span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[#e3dfd4] border-t border-[#e3dfd4]">
-          <div className="p-5">
-            <span className="block text-[12.5px] uppercase tracking-[0.08em] text-[#8a887d]">Last test email</span>
-            {lastTestEmail ? (
-              <div className="mt-2">
-                <div className="flex items-center gap-2">
-                  <span className={`h-1.5 w-1.5 rounded-full ${statusDot[lastTestEmail.status]}`} />
-                  <span className="text-[14.5px] font-medium text-[#0a2a3c]">{lastTestEmail.status}</span>
-                  <span className="font-mono text-[13px] text-[#8a887d]">{lastTestEmail.id}</span>
-                </div>
-                <p className="mt-1.5 text-[14.5px] font-medium text-[#0a2a3c] truncate" title={lastTestEmail.subject}>
-                  {lastTestEmail.subject}
-                </p>
-                <p className="mt-1 text-[13.5px] text-[#8a887d] truncate">To {lastTestEmail.recipient}</p>
-
-                <button
-                  onClick={() => triggerTestEmailSend(
-                    lastTestEmail.sender || emailConfig.senderEmail,
-                    lastTestEmail.recipient,
-                    lastTestEmail.status === 'Sent' ? 'Success' : 'Failed',
-                    lastTestEmail.errorMessage || failureReason
-                  )}
-                  disabled={isSendingTest}
-                  className="mt-3 h-9 px-2.5 bg-white hover:bg-[#f2f0e9] border border-[#e3dfd4] text-[#0a2a3c] text-[14px] font-medium rounded-md inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  <RotateCw className={`h-3 w-3 ${isSendingTest ? 'animate-spin' : ''}`} />
-                  Send again
-                </button>
-              </div>
-            ) : (
-              <p className="mt-2 text-[14px] text-[#8a887d]">No test email sent yet.</p>
-            )}
-          </div>
-
-          <div className="p-5">
-            <span className="block text-[12.5px] uppercase tracking-[0.08em] text-[#8a887d]">Last failure</span>
-            {lastFailedTest ? (
-              <div className="mt-2">
-                <div className="flex items-center gap-1.5 text-[14.5px] font-medium text-rose-700">
-                  <AlertOctagon className="h-3.5 w-3.5" /> Delivery failed
-                </div>
-                <p className="mt-1.5 text-[13.5px] text-[#8a887d] truncate">To {lastFailedTest.recipient}</p>
-                <p className="mt-1 text-[13.5px] text-rose-700 line-clamp-2" title={lastFailedTest.errorMessage}>
-                  {lastFailedTest.errorMessage || 'Unknown SMTP error'}
-                </p>
-
-                <button
-                  onClick={() => handleRetryDispatch(lastFailedTest.id, lastFailedTest)}
-                  disabled={retryingIds.includes(lastFailedTest.id)}
-                  className="mt-3 h-9 px-2.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-[14px] font-medium rounded-md inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  <RotateCw className={`h-3 w-3 ${retryingIds.includes(lastFailedTest.id) ? 'animate-spin' : ''}`} />
-                  Retry delivery
-                </button>
-              </div>
-            ) : (
-              <p className="mt-2 text-[14px] text-[#8a887d]">No delivery failures recorded.</p>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Outbox */}
-      <div className="bg-white rounded-lg border border-[#e3dfd4] overflow-hidden">
-        <div className="px-5 pt-4 pb-3 flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0a2a3c]">Outbox</h2>
-            <p className="text-[14px] text-[#8a887d] mt-0.5">Reminder deliveries</p>
-          </div>
-          <span className="text-[13.5px] text-[#8a887d] tabular">Showing {filteredLogs.length}</span>
-        </div>
-
-        <div className="px-5 pb-4 flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
-            <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-[#8a887d]" />
-            <input
-              type="text"
-              placeholder="Search recipient, subject or contract"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="input pl-8"
-            />
-          </div>
-
-          <div className="relative sm:w-44">
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="input appearance-none pr-8 cursor-pointer"
-            >
-              <option value="all">All statuses</option>
-              <option value="Sent">Sent</option>
-              <option value="Queued">Queued</option>
-              <option value="Failed">Failed</option>
-            </select>
-            <ChevronDown className="absolute right-2.5 top-2 h-3.5 w-3.5 text-[#8a887d] pointer-events-none" />
-          </div>
-        </div>
-
-        <div className="overflow-x-auto border-t border-[#e3dfd4]">
-          <table className="w-full text-left border-collapse text-[14px]">
-            <thead>
-              <tr className="bg-[#f2f0e9]/70 border-b border-[#e3dfd4] text-[12.5px] uppercase tracking-[0.06em] text-[#8a887d]">
-                <th className="py-2 px-4 font-medium">Date</th>
-                <th className="py-2 px-4 font-medium">Recipient</th>
-                <th className="py-2 px-4 font-medium">Subject</th>
-                <th className="py-2 px-4 font-medium">Contract</th>
-                <th className="py-2 px-4 font-medium text-center">Retries</th>
-                <th className="py-2 px-4 font-medium">Status</th>
-                <th className="py-2 px-4 font-medium text-right"> </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#eeece4]">
-              {filteredLogs.map((log) => (
-                <tr key={log.id} className="hover:bg-[#f7f5ef]/60 transition-colors">
-                  <td className="py-2.5 px-4 font-mono text-[13px] text-[#8a887d] whitespace-nowrap">
-                    {log.date} {log.time && <span className="text-[#a9a69b]">{log.time}</span>}
-                  </td>
-                  <td className="py-2.5 px-4 text-[#0a2a3c] whitespace-nowrap">{log.recipient}</td>
-                  <td className="py-2.5 px-4 text-[#0a2a3c] max-w-sm" title={log.subject}>
-                    <div className="truncate">{log.subject}</div>
-                    {log.errorMessage && (
-                      <div className="text-rose-600 text-[13px] mt-0.5 whitespace-normal break-words leading-relaxed">
-                        {log.errorMessage}
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-4 text-[#8a887d] truncate max-w-[180px]">{log.contractTitle}</td>
-                  <td className="py-2.5 px-4 text-center tabular text-[#8a887d]">
-                    {log.retryCount > 0 ? <span className="text-amber-700">{log.retryCount}</span> : '0'}
-                  </td>
-                  <td className="py-2.5 px-4">
-                    <span className="inline-flex items-center gap-1.5 text-[#0a2a3c] whitespace-nowrap">
-                      <span className={`h-1.5 w-1.5 rounded-full ${statusDot[log.status] ?? 'bg-slate-400'}`} />
-                      {log.status}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-4 text-right">
-                    {log.status === 'Failed' && (
-                      <button
-                        onClick={() => handleRetryDispatch(log.id, log)}
-                        disabled={retryingIds.includes(log.id)}
-                        className="text-[13.5px] font-medium text-[#0a2a3c] hover:text-[#c5a059] transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {retryingIds.includes(log.id) ? 'Retrying…' : 'Retry'}
-                      </button>
-                    )}
-                    {log.status === 'Queued' && (
-                      <span className="text-[13.5px] text-[#8a887d]">Pending</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {filteredLogs.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center">
-                    <AlertTriangle className="h-5 w-5 text-[#e3dfd4] mx-auto mb-2" />
-                    <p className="text-[14px] text-[#8a887d]">No emails match these filters.</p>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
     </div>
   );
 }
